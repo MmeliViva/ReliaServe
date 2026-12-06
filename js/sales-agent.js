@@ -189,7 +189,9 @@
             status.textContent = '';
         } catch (error) {
             console.error('Sales agent request failed.', error);
-            status.textContent = error instanceof Error ? error.message : 'The assistant could not reply. Please try again.';
+            status.textContent = error instanceof TypeError
+                ? 'Could not reach the chat API. For local testing, start the project with `npx vercel dev`; a static preview does not run the /api/chat function.'
+                : error instanceof Error ? error.message : 'The assistant could not reply. Please try again.';
         } finally {
             sendButton.disabled = false;
             input.disabled = false;

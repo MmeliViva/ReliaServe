@@ -1,6 +1,7 @@
 import { google } from '@ai-sdk/google';
 import { generateText, isStepCount, tool } from 'ai';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import process from 'node:process';
 import { z } from 'zod';
 
 interface VercelRequest extends IncomingMessage {
@@ -52,6 +53,12 @@ export default async function handler(request: VercelRequest, response: ServerRe
     if (request.method !== 'POST') {
         response.setHeader('Allow', 'POST');
         sendJson(response, 405, { error: 'Method not allowed. Use POST.' });
+        return;
+    }
+
+    if (!process.env.GOOGLE_GENERATIVE_AI_API_KEY?.trim()) {
+        console.error('Sales agent is unavailable: GOOGLE_GENERATIVE_AI_API_KEY is not configured.');
+        sendJson(response, 503, { error: 'The chat assistant is not configured yet. Please contact ReliaServe directly.' });
         return;
     }
 
