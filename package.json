@@ -1,0 +1,30 @@
+{
+  "name": "reliaserve",
+  "version": "1.0.0",
+  "type": "module",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/MmeliViva/ReliaServe.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "bugs": {
+    "url": "https://github.com/MmeliViva/ReliaServe/issues"
+  },
+  "homepage": "https://github.com/MmeliViva/ReliaServe#readme",
+  "description": "",
+  "dependencies": {
+    "@ai-sdk/google": "^4.0.133",
+    "ai": "^7.1.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "typescript": "^7.0.2"
+  }
+}
