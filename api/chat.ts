@@ -112,13 +112,12 @@ export default async function handler(request: VercelRequest, response: ServerRe
 
     try {
         const { text } = await generateText({
-            model: google('gemini-2.5-flash'),
+            model: google('gemini-3.5-flash-lite'),
             system: systemPrompt,
             messages: parsedRequest.data.messages,
             tools: parsedRequest.data.leadBriefCreated ? {} : { createLeadBrief },
             stopWhen: isStepCount(3),
             maxOutputTokens: 450,
-            temperature: 0.4,
         });
 
         sendJson(response, 200, {
