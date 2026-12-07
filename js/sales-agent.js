@@ -82,10 +82,33 @@
     }
 
     function appendMessage(role, text) {
+        rememberMessage(role, text);
+        renderMessage(role, text);
+    }
+
+    function rememberMessage(role, text) {
         state.messages.push({ role: role, content: text });
         state.messages = state.messages.slice(-24);
-        renderMessage(role, text);
         saveState();
+    }
+
+    function renderLoadingIndicator() {
+        var loading = document.createElement('div');
+        loading.className = 'sales-agent-loading';
+        loading.setAttribute('role', 'status');
+        loading.setAttribute('aria-label', 'ReliaServe is preparing a reply');
+
+        var label = document.createElement('span');
+        label.textContent = 'ReliaServe is replying';
+        var dots = document.createElement('span');
+        dots.className = 'sales-agent-loading-dots';
+        dots.setAttribute('aria-hidden', 'true');
+        dots.innerHTML = '<i></i><i></i><i></i>';
+        loading.appendChild(label);
+        loading.appendChild(dots);
+        messagesElement.appendChild(loading);
+        messagesElement.scrollTop = messagesElement.scrollHeight;
+        return loading;
     }
 
     function renderLeadBrief(leadBrief) {
@@ -154,11 +177,16 @@
             return;
         }
 
-        appendMessage('user', message);
+        var pendingMessage = renderMessage('user', message);
+        var loadingIndicator = renderLoadingIndicator();
         input.value = '';
-        status.textContent = 'ReliaServe is replying...';
+        status.textContent = '';
+        messagesElement.setAttribute('aria-busy', 'true');
         sendButton.disabled = true;
+        sendButton.setAttribute('aria-label', 'Sending message');
+        sendButton.innerHTML = '<i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>';
         input.disabled = true;
+        var historyCommitted = false;
 
         try {
             var response = await fetch(chatApiUrl, {
@@ -166,7 +194,7 @@
                 headers: { 'Content-Type': 'application/json' },
                 cache: 'no-store',
                 body: JSON.stringify({
-                    messages: state.messages,
+                    messages: state.messages.concat([{ role: 'user', content: message }]).slice(-24),
                     leadBriefCreated: state.leadBriefCreated
                 })
             });
@@ -189,6 +217,8 @@
                 }
                 throw new Error(errorMessage);
             }
+            rememberMessage('user', message);
+            historyCommitted = true;
             if (typeof result.text === 'string' && result.text.trim()) {
                 appendMessage('assistant', result.text.trim());
             } else if (result.leadBrief) {
@@ -200,11 +230,19 @@
             status.textContent = '';
         } catch (error) {
             console.error('Sales agent request failed.', error);
+            if (!historyCommitted) {
+                pendingMessage.remove();
+                input.value = message;
+            }
             status.textContent = error instanceof TypeError
                 ? 'Could not reach the chat API. For local testing, start the project with `npx vercel dev`; a static preview does not run the /api/chat function.'
                 : error instanceof Error ? error.message : 'The assistant could not reply. Please try again.';
         } finally {
+            loadingIndicator.remove();
+            messagesElement.setAttribute('aria-busy', 'false');
             sendButton.disabled = false;
+            sendButton.setAttribute('aria-label', 'Send message');
+            sendButton.innerHTML = '<i class="fa-solid fa-arrow-up"></i>';
             input.disabled = false;
             input.focus();
         }
