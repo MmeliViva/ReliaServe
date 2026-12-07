@@ -4,7 +4,8 @@
   "type": "module",
   "main": "index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "node --experimental-strip-types --test tests/chatbot/*.test.mjs",
+    "chatbot:mock": "node tests/chatbot/mock-server.mjs"
   },
   "repository": {
     "type": "git",
