@@ -60,6 +60,9 @@
     var input = root.querySelector('#salesAgentInput');
     var sendButton = form.querySelector('button');
     var status = root.querySelector('.sales-agent-status');
+    var chatApiUrl = window.location.hostname.toLowerCase() === 'ireliaserve.co.za'
+        ? 'https://www.ireliaserve.co.za/api/chat'
+        : '/api/chat';
 
     function saveState() {
         try {
@@ -158,9 +161,10 @@
         input.disabled = true;
 
         try {
-            var response = await fetch('/api/chat', {
+            var response = await fetch(chatApiUrl, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
+                cache: 'no-store',
                 body: JSON.stringify({
                     messages: state.messages,
                     leadBriefCreated: state.leadBriefCreated
@@ -176,7 +180,14 @@
                 console.error('Sales agent received an invalid server response.', error);
             }
             if (!response.ok) {
-                throw new Error(typeof result.error === 'string' ? result.error : 'The assistant could not reply right now.');
+                var requestId = response.headers.get('x-vercel-id');
+                var errorMessage = typeof result.error === 'string'
+                    ? result.error
+                    : 'The chat API returned HTTP ' + response.status + ' without an error message.';
+                if (requestId) {
+                    errorMessage += ' Reference: ' + requestId;
+                }
+                throw new Error(errorMessage);
             }
             if (typeof result.text === 'string' && result.text.trim()) {
                 appendMessage('assistant', result.text.trim());

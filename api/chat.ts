@@ -1,11 +1,20 @@
 import { google } from '@ai-sdk/google';
-import { generateText, isStepCount, tool } from 'ai';
+import { APICallError, generateText, isStepCount, tool } from 'ai';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import process from 'node:process';
 import { z } from 'zod';
 
 interface VercelRequest extends IncomingMessage {
     body?: unknown;
+}
+
+const allowedOrigins = new Set([
+    'https://ireliaserve.co.za',
+    'https://www.ireliaserve.co.za',
+]);
+
+function isAllowedOrigin(origin: string): boolean {
+    return allowedOrigins.has(origin) || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin);
 }
 
 const requestSchema = z.object({
@@ -50,8 +59,31 @@ function sendJson(response: ServerResponse, statusCode: number, payload: unknown
 }
 
 export default async function handler(request: VercelRequest, response: ServerResponse): Promise<void> {
+    const requestOrigin = request.headers.origin;
+    const origin = typeof requestOrigin === 'string' ? requestOrigin : undefined;
+
+    if (origin && !isAllowedOrigin(origin)) {
+        sendJson(response, 403, { error: 'Origin not allowed.' });
+        return;
+    }
+
+    if (origin) {
+        response.setHeader('Access-Control-Allow-Origin', origin);
+        response.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+        response.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+        response.setHeader('Access-Control-Expose-Headers', 'X-Vercel-Id');
+        response.setHeader('Vary', 'Origin');
+    }
+
+    if (request.method === 'OPTIONS') {
+        response.setHeader('Allow', 'POST, OPTIONS');
+        response.statusCode = 204;
+        response.end();
+        return;
+    }
+
     if (request.method !== 'POST') {
-        response.setHeader('Allow', 'POST');
+        response.setHeader('Allow', 'POST, OPTIONS');
         sendJson(response, 405, { error: 'Method not allowed. Use POST.' });
         return;
     }
@@ -125,7 +157,24 @@ export default async function handler(request: VercelRequest, response: ServerRe
             ...(leadBrief ? { leadBrief } : {}),
         });
     } catch (error) {
-        console.error('Sales agent request failed:', error);
-        sendJson(response, 502, { error: 'The chat assistant could not complete that request. Please try again or contact ReliaServe directly.' });
+        const providerStatus = APICallError.isInstance(error) ? error.statusCode : undefined;
+        const errorName = error instanceof Error ? error.name : 'UnknownError';
+        console.error('Sales agent request failed:', { errorName, providerStatus });
+
+        let message = 'The chat assistant could not complete that request. Please try again or contact ReliaServe directly.';
+        if (providerStatus === 401 || providerStatus === 403) {
+            message = 'Gemini rejected the server credentials. Check the GOOGLE_GENERATIVE_AI_API_KEY setting in Vercel.';
+        } else if (providerStatus === 404) {
+            message = 'Gemini could not find the configured model. Check the deployed model setting and Vercel function logs.';
+        } else if (providerStatus === 429) {
+            message = 'Gemini rate or usage limits were reached. Check the Google AI quota and try again later.';
+        } else if (providerStatus !== undefined) {
+            message = `Gemini returned HTTP ${providerStatus}. Check the Vercel function logs for this request.`;
+        }
+
+        sendJson(response, 502, {
+            error: message,
+            ...(providerStatus !== undefined ? { providerStatus } : {}),
+        });
     }
 }
