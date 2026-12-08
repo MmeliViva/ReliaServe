@@ -11,18 +11,31 @@ import {
     createConversationToken,
     createInitialConversationState,
     hasValidInitialHistory,
+    isAllowedChatOrigin,
     redactPersonalContactInfo,
     verifyConversationToken,
 } from '../../api/chat-security.ts';
 
 const testConsentSecret = 'test-only-consent-signing-value-that-is-not-an-api-key';
 const originalConsentSecret = process.env.CHAT_CONSENT_SECRET;
+const originalVercelEnv = process.env.VERCEL_ENV;
+const originalVercelUrl = process.env.VERCEL_URL;
 
 after(() => {
     if (originalConsentSecret === undefined) {
         delete process.env.CHAT_CONSENT_SECRET;
     } else {
         process.env.CHAT_CONSENT_SECRET = originalConsentSecret;
+    }
+    if (originalVercelEnv === undefined) {
+        delete process.env.VERCEL_ENV;
+    } else {
+        process.env.VERCEL_ENV = originalVercelEnv;
+    }
+    if (originalVercelUrl === undefined) {
+        delete process.env.VERCEL_URL;
+    } else {
+        process.env.VERCEL_URL = originalVercelUrl;
     }
 });
 
@@ -72,15 +85,52 @@ function baseLeadDetails() {
     };
 }
 
-test('production handler preserves allowed CORS and rejects unknown origins', async () => {
+test('preflight permits production, localhost, and only the active Vercel Preview origin', async () => {
+    process.env.VERCEL_ENV = 'preview';
+    process.env.VERCEL_URL = 'reliaserve-git-feature-chatbot-improvements-mmeli-viva.vercel.app';
+
     const allowed = await callApi('OPTIONS', { origin: 'https://www.ireliaserve.co.za' });
     assert.equal(allowed.statusCode, 204);
     assert.equal(allowed.headers['access-control-allow-origin'], 'https://www.ireliaserve.co.za');
     assert.equal(allowed.headers['access-control-allow-methods'], 'POST, OPTIONS');
 
+    const localhost = await callApi('OPTIONS', { origin: 'http://localhost:4173' });
+    assert.equal(localhost.statusCode, 204);
+    assert.equal(localhost.headers['access-control-allow-origin'], 'http://localhost:4173');
+
+    const previewOrigin = `https://${process.env.VERCEL_URL}`;
+    const preview = await callApi('OPTIONS', { origin: previewOrigin });
+    assert.equal(preview.statusCode, 204);
+    assert.equal(preview.headers['access-control-allow-origin'], previewOrigin);
+
+    const siblingPreview = await callApi('OPTIONS', {
+        origin: 'https://another-project.vercel.app',
+    });
+    assert.equal(siblingPreview.statusCode, 403);
+    assert.equal('access-control-allow-origin' in siblingPreview.headers, false);
+
     const denied = await callApi('OPTIONS', { origin: 'https://attacker.example' });
     assert.equal(denied.statusCode, 403);
     assert.equal('access-control-allow-origin' in denied.headers, false);
+    assert.equal('access-control-allow-origin' in preview.headers, true);
+    assert.equal(preview.headers['access-control-allow-origin'], previewOrigin);
+    assert.equal(preview.headers['access-control-allow-methods'], 'POST, OPTIONS');
+});
+
+test('preview origins require exact trusted deployment metadata and preview environment', () => {
+    const deployment = {
+        vercelEnv: 'preview',
+        vercelUrl: 'reliaserve-git-feature-chatbot-improvements-mmeli-viva.vercel.app',
+    };
+    const origin = `https://${deployment.vercelUrl}`;
+
+    assert.equal(isAllowedChatOrigin(origin, deployment), true);
+    assert.equal(isAllowedChatOrigin('https://other-project.vercel.app', deployment), false);
+    assert.equal(isAllowedChatOrigin(origin, { ...deployment, vercelEnv: 'production' }), false);
+    assert.equal(isAllowedChatOrigin(origin, { ...deployment, vercelUrl: 'https://attacker.example' }), false);
+    assert.equal(isAllowedChatOrigin('https://attacker.example', deployment), false);
+    assert.equal(isAllowedChatOrigin('https://ireliaserve.co.za', { vercelEnv: 'production' }), true);
+    assert.equal(isAllowedChatOrigin('http://127.0.0.1:4173'), true);
 });
 
 test('production handler rejects invalid methods, bodies, and client-supplied history', async () => {

@@ -35,7 +35,7 @@ Run the automated scenarios with:
 npm test
 ```
 
-The tests cover all six enquiry categories, website discovery for an aluminium doors and windows manufacturer, urgent incident triage, managed IT employee/device/environment/challenge discovery, cybersecurity and backup discovery, signed conversation history, natural consent replies and withdrawal, contact redaction, generated-summary validation and duplicate prevention, request timeouts, method/CORS checks, rate limiting, and unavailable API responses. They also compare package prices in the AI prompt with `web-services.html` and verify that `price.html` is only a redirect.
+The tests cover all six enquiry categories, website discovery for an aluminium doors and windows manufacturer, urgent incident triage, managed IT employee/device/environment/challenge discovery, cybersecurity and backup discovery, signed conversation history, natural consent replies and withdrawal, contact redaction, generated-summary validation and duplicate prevention, request timeouts, production and Preview origin allowlisting, localhost preflight, unauthorized origins, rate limiting, and unavailable API responses. They also compare package prices in the AI prompt with `web-services.html` and verify that `price.html` is only a redirect.
 
 Also verify these UI scenarios in the local page:
 
@@ -49,6 +49,8 @@ Also verify these UI scenarios in the local page:
 
 ## Live integration
 
-The local mock does not start or replace the Vercel function and does not require credentials. For production/Vercel integration, configure `CHAT_CONSENT_SECRET` as a separate server-only value of at least 32 bytes; generate a new value with `node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))"` and add it through Vercel's environment settings. Do not reuse the Gemini API key as the signing secret. The existing server-side Gemini environment variable remains separate. Never put either value in browser code, source control, or this local mock. Changing the signing secret invalidates active conversation tokens.
+The local mock does not start or replace the Vercel function and does not require credentials. The API accepts the two production domains and localhost, plus only the exact HTTPS hostname in Vercel's trusted `VERCEL_URL` metadata when `VERCEL_ENV` is `preview`. It does not allow arbitrary `*.vercel.app` origins. Ensure Vercel system environment variables are available to the Preview function; do not replace this check with a client-supplied Host value or a wildcard CORS origin.
+
+For production/Vercel integration, configure `CHAT_CONSENT_SECRET` as a separate server-only value of at least 32 bytes; generate a new value with `node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))"` and add it through Vercel's environment settings. Do not reuse the Gemini API key as the signing secret. The existing server-side Gemini environment variable remains separate. Never put either value in browser code, source control, or this local mock. Changing the signing secret invalidates active conversation tokens.
 
 The published web-services page still lists a **Priority care option**, but neither it nor the redirected `price.html` publishes an R350/month price. The chatbot therefore does not quote a monthly care-plan amount.

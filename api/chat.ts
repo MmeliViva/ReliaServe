@@ -12,6 +12,7 @@ import {
     createConversationToken,
     createInitialConversationState,
     hasValidInitialHistory,
+    isAllowedChatOrigin,
     redactPersonalContactInfo,
     summaryPermissionPrompt,
     verifyConversationToken,
@@ -21,19 +22,10 @@ interface VercelRequest extends IncomingMessage {
     body?: unknown;
 }
 
-const allowedOrigins = new Set([
-    'https://ireliaserve.co.za',
-    'https://www.ireliaserve.co.za',
-]);
-
 const rateLimitWindowMs = 60_000;
 const rateLimitMaxRequests = 12;
 const rateLimitMaxClients = 1_000;
 const rateLimitEntries = new Map<string, { windowStart: number; requestCount: number }>();
-
-function isAllowedOrigin(origin: string): boolean {
-    return allowedOrigins.has(origin) || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin);
-}
 
 function allowRequest(request: VercelRequest, response: ServerResponse): boolean {
     const forwardedFor = request.headers['x-forwarded-for'];
@@ -222,7 +214,10 @@ export default async function handler(request: VercelRequest, response: ServerRe
     const requestOrigin = request.headers.origin;
     const origin = typeof requestOrigin === 'string' ? requestOrigin : undefined;
 
-    if (origin && !isAllowedOrigin(origin)) {
+    if (origin && !isAllowedChatOrigin(origin, {
+        vercelEnv: process.env.VERCEL_ENV,
+        vercelUrl: process.env.VERCEL_URL,
+    })) {
         sendJson(response, 403, { error: 'Origin not allowed.' });
         return;
     }

@@ -5,6 +5,40 @@ export const assistantGreeting = "Welcome to ReliaServe! I'm your digital IT con
 export const summaryPermissionPrompt = 'Would you like me to prepare this enquiry summary for review and WhatsApp?';
 export const contactPermissionPrompt = 'May I collect your name and a preferred contact method to include in the summary?';
 
+const productionChatOrigins = new Set([
+    'https://ireliaserve.co.za',
+    'https://www.ireliaserve.co.za',
+]);
+
+export function isAllowedChatOrigin(
+    origin: string,
+    deployment: { vercelEnv?: string | undefined; vercelUrl?: string | undefined } = {},
+): boolean {
+    if (productionChatOrigins.has(origin) ||
+        /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)) {
+        return true;
+    }
+
+    if (deployment.vercelEnv !== 'preview' || !deployment.vercelUrl) {
+        return false;
+    }
+
+    const deploymentHost = deployment.vercelUrl;
+    const hostnamePattern = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\.(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?))*$/i;
+    if (!hostnamePattern.test(deploymentHost)) {
+        return false;
+    }
+
+    try {
+        const previewUrl = new URL(`https://${deploymentHost}`);
+        return previewUrl.hostname === deploymentHost.toLowerCase() &&
+            previewUrl.host === deploymentHost.toLowerCase() &&
+            origin === previewUrl.origin;
+    } catch {
+        return false;
+    }
+}
+
 const historyLimit = 23;
 const conversationLifetimeMs = 2 * 60 * 60 * 1000;
 
