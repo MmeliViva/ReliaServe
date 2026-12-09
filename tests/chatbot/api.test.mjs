@@ -293,7 +293,7 @@ test('generated lead summaries exclude contact data without permission and are i
         leadBriefCreated: true,
     }), false);
     assert.equal(brief.details.requestedService, 'Website development');
-    assert.match(brief.whatsappUrl, /^https:\/\/wa\.me\/27639119113\?text=/);
+    assert.match(brief.whatsappUrl, /^https:\/\/wa\.me\/27639119193\?text=/);
     assert.throws(() => createLeadBriefOnce(false)({
         ...baseLeadDetails(),
         requirements: ['Send details to morgan@example.test'],

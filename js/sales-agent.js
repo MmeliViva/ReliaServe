@@ -257,7 +257,7 @@
         }
         if (handoffUrl.protocol !== 'https:' ||
             handoffUrl.hostname !== 'wa.me' ||
-            handoffUrl.pathname !== '/27639119113' ||
+            handoffUrl.pathname !== '/27639119193' ||
             !handoffUrl.searchParams.has('text')) {
             console.error('Sales agent received an untrusted WhatsApp handoff URL.');
             return;

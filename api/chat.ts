@@ -160,7 +160,7 @@ function createValidatedLeadBrief(details: unknown, contactConsent: boolean) {
     return leadBriefResponseSchema.parse({
         details: validatedDetails,
         summary,
-        whatsappUrl: `https://wa.me/27639119113?text=${encodeURIComponent(summary)}`,
+        whatsappUrl: `https://wa.me/27639119193?text=${encodeURIComponent(summary)}`,
     });
 }
 

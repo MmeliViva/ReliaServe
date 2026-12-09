@@ -265,7 +265,7 @@ test('summary and contact consent use natural replies and contact remains option
     const brief = await conversation.send('No thanks.');
     assert.ok(brief.payload.leadBrief);
     assert.equal('contactInfo' in brief.payload.leadBrief.details, false);
-    assert.match(brief.payload.leadBrief.whatsappUrl, /^https:\/\/wa\.me\/27639119113\?text=/);
+    assert.match(brief.payload.leadBrief.whatsappUrl, /^https:\/\/wa\.me\/27639119193\?text=/);
     assert.ok(brief.payload.leadBrief.summary.includes('Business type: A local aluminium manufacturer'));
     assert.deepEqual(brief.payload.leadBrief.details.requirements, [
         'Website objective: More quote enquiries',

@@ -340,7 +340,7 @@ function makeLeadBrief(service, answers, contactValues = []) {
     return {
         details,
         summary,
-        whatsappUrl: `https://wa.me/27639119113?text=${encodeURIComponent(summary)}`,
+        whatsappUrl: `https://wa.me/27639119193?text=${encodeURIComponent(summary)}`,
     };
 }
 
