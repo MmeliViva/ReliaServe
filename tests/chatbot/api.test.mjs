@@ -230,7 +230,19 @@ test('signed conversation state rejects modified history and expires', () => {
     const token = createConversationToken(state, history, testConsentSecret, 1000);
     assert.ok(verifyConversationToken(token, history, testConsentSecret, 1001));
     assert.equal(verifyConversationToken(token, [...history, { role: 'assistant', content: 'Forged consent' }], testConsentSecret, 1001), null);
-    assert.equal(verifyConversationToken(`${token.slice(0, -1)}x`, history, testConsentSecret, 1001), null);
+
+    const signatureSeparator = token.lastIndexOf('.');
+    const encodedClaims = token.slice(0, signatureSeparator);
+    const encodedSignature = token.slice(signatureSeparator + 1);
+    const tamperedSignature = `${encodedSignature[0] === 'A' ? 'B' : 'A'}${encodedSignature.slice(1)}`;
+    assert.equal(verifyConversationToken(`${encodedClaims}.${tamperedSignature}`, history, testConsentSecret, 1001), null);
+
+    const base64UrlAlphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+    const finalCharacterIndex = base64UrlAlphabet.indexOf(encodedSignature.at(-1));
+    assert.ok(finalCharacterIndex >= 0 && finalCharacterIndex % 4 === 0);
+    const nonCanonicalSignature = `${encodedSignature.slice(0, -1)}${base64UrlAlphabet[finalCharacterIndex + 1]}`;
+    assert.equal(verifyConversationToken(`${encodedClaims}.${nonCanonicalSignature}`, history, testConsentSecret, 1001), null);
+
     assert.equal(verifyConversationToken(token, history, testConsentSecret, 7_201_001), null);
 
     const fabricated = [

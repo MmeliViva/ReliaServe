@@ -159,7 +159,8 @@ export function verifyConversationToken(
     } catch {
         return null;
     }
-    if (suppliedSignature.length !== expectedSignature.length ||
+    if (suppliedSignature.toString('base64url') !== encodedSignature ||
+        suppliedSignature.length !== expectedSignature.length ||
         !timingSafeEqual(suppliedSignature, expectedSignature)) {
         return null;
     }
