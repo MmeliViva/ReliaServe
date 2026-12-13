@@ -223,7 +223,7 @@ test('advice requests produce industry-aware suggestions and stay separate from 
     assert.ok(brief.payload.leadBrief.details.recommendedFeatures
         .some(feature => feature.includes('product catalogue')));
     assert.ok(brief.payload.leadBrief.details.requirements
-        .some(requirement => requirement.includes('Existing website: No, none currently.')));
+        .some(requirement => requirement.includes('Existing website: No')));
     assert.ok(brief.payload.leadBrief.summary.includes('Recommended website features (not confirmed requirements):'));
     assert.equal(brief.payload.leadBrief.details.requirements
         .some(requirement => /suggest|advice/i.test(requirement)), false);

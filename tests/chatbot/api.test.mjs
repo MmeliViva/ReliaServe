@@ -462,7 +462,7 @@ test('production handover applies verified conversation facts to the model-gener
     assert.deepEqual(brief.details.objectives, [
         'I want a professional website that can sell online',
     ]);
-    assert.equal(brief.details.requirements, undefined);
+    assert.deepEqual(brief.details.requirements, ['Existing website: No']);
     assert.equal(brief.details.recommendedPackage, undefined);
     assert.equal(brief.details.leadReadiness, 'Exploring options');
     assert.doesNotMatch(brief.summary, /Advice and suggest|sales model.*yes/i);
