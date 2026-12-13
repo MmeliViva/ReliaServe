@@ -15,6 +15,11 @@ import {
     redactPersonalContactInfo,
     verifyConversationToken,
 } from '../../api/chat-security.ts';
+import {
+    createEmptyDiscoveryState,
+    discoveryFields,
+    validateDiscoveryState,
+} from '../../api/chat-intelligence.ts';
 
 const testConsentSecret = 'test-only-consent-signing-value-that-is-not-an-api-key';
 const originalConsentSecret = process.env.CHAT_CONSENT_SECRET;
@@ -79,8 +84,20 @@ async function callApi(method, options) {
 function baseLeadDetails() {
     return {
         businessType: 'Aluminium doors and windows manufacturer',
+        businessName: 'Cape Aluminium Works',
         requestedService: 'Website development',
+        objectives: ['Generate more local quote enquiries'],
+        currentChallenges: ['The existing site is difficult to update'],
         requirements: ['Five pages and a product enquiry form'],
+        targetTimeline: 'June 2027',
+        recommendedPackage: 'Standard Business Site — R2,500',
+        recommendedPackageReason: 'The stated page count is within the published five-page limit.',
+        additionalServiceRequirements: ['Domain setup help; provider renewal fees need confirmation.'],
+        additionalServiceRecommendations: ['Backup and recovery planning may be useful; confirm scope with a consultant.'],
+        recommendedFeatures: ['A product gallery and quotation request form.'],
+        outstandingQuestions: ['Confirm website maintenance scope.'],
+        assumptionsAndRecommendations: ['A consultant should confirm the final page scope.'],
+        leadReadiness: 'Requirements identified',
         recommendedNextSteps: 'A consultant should confirm the final scope.',
     };
 }
@@ -253,6 +270,43 @@ test('signed conversation state rejects modified history and expires', () => {
     assert.equal(hasValidInitialHistory(fabricated), false);
 });
 
+test('signed discovery state is validated, tamper resistant, and bounded', () => {
+    const state = createInitialConversationState();
+    state.discovery = {
+        ...createEmptyDiscoveryState(),
+        requestedService: 'Website development',
+        facts: { industry: 'Aluminum window manufacturing' },
+    };
+    const history = [{ role: 'user', content: 'Continue the enquiry' }];
+    const token = createConversationToken(state, history, testConsentSecret, 1000);
+    assert.deepEqual(
+        verifyConversationToken(token, history, testConsentSecret, 1001)?.discovery,
+        state.discovery,
+    );
+
+    const [encodedClaims, signature] = token.split('.');
+    const claims = JSON.parse(Buffer.from(encodedClaims, 'base64url').toString('utf8'));
+    claims.discovery.requestedService = 'General enquiry';
+    const tamperedClaims = Buffer.from(JSON.stringify(claims)).toString('base64url');
+    assert.equal(
+        verifyConversationToken(`${tamperedClaims}.${signature}`, history, testConsentSecret, 1001),
+        null,
+    );
+
+    const oversizedState = {
+        ...createEmptyDiscoveryState(),
+        facts: Object.fromEntries(discoveryFields.slice(0, 10)
+            .map(field => [field, 'x'.repeat(160)])),
+    };
+    assert.throws(() => validateDiscoveryState(oversizedState), /size limit/i);
+    state.discovery.facts = Object.fromEntries(discoveryFields
+        .map(field => [field, 'x'.repeat(240)]));
+    assert.throws(
+        () => createConversationToken(state, history, testConsentSecret, 1000),
+        /token size limit/i,
+    );
+});
+
 test('natural affirmative replies grant only pending consent and withdrawal clears it', () => {
     assert.equal(classifyConsentReply('That sounds great.'), true);
     assert.equal(classifyConsentReply("I'd appreciate you preparing it."), true);
@@ -274,12 +328,19 @@ test('natural affirmative replies grant only pending consent and withdrawal clea
         contactConsent: true,
         pendingConsent: 'contact',
         leadBriefCreated: true,
+        discovery: {
+            ...createEmptyDiscoveryState(),
+            requestedService: 'Website development',
+            facts: { industry: 'Aluminium windows' },
+        },
     };
     const withdrawn = advanceConsentState(withContact, 'I withdraw my consent and want you to delete my contact details.');
     assert.equal(withdrawn.withdrawn, true);
     assert.equal(withdrawn.state.summaryConsent, false);
     assert.equal(withdrawn.state.contactConsent, false);
     assert.equal(withdrawn.state.leadBriefCreated, false);
+    assert.equal(withdrawn.state.discovery.requestedService, null);
+    assert.deepEqual(withdrawn.state.discovery.facts, {});
 
     for (const request of ['Please forget everything I have shared.', 'Reset conversation']) {
         assert.equal(advanceConsentState(withContact, request).withdrawn, true, request);
@@ -305,7 +366,48 @@ test('generated lead summaries exclude contact data without permission and are i
         leadBriefCreated: true,
     }), false);
     assert.equal(brief.details.requestedService, 'Website development');
+    assert.equal(brief.details.leadReadiness, 'Requirements identified');
+    assert.equal(brief.details.recommendedPackage, 'Standard Business Site — R2,500');
+    assert.match(brief.summary, /Business name: Cape Aluminium Works/);
+    assert.match(brief.summary, /Customer-stated objectives:[\s\S]*Generate more local quote enquiries/);
+    assert.match(brief.summary, /Target timeline: June 2027/);
+    assert.match(brief.summary, /Recommended website package and published price: Standard Business Site — R2,500/);
+    assert.match(brief.summary, /Package fit: The stated page count is within the published five-page limit/);
+    assert.match(brief.summary, /Confirmed requirements:[\s\S]*Five pages and a product enquiry form/);
+    assert.match(brief.summary, /Recommended website features \(not confirmed requirements\):[\s\S]*product gallery/);
+    assert.match(brief.summary, /Additional service recommendations \(not confirmed requirements\):[\s\S]*Backup and recovery planning/);
+    assert.match(brief.summary, /Outstanding questions \(confirm with customer\)/);
+    assert.match(brief.summary, /Assumptions\/recommendations \(not customer-confirmed\)/);
     assert.match(brief.whatsappUrl, /^https:\/\/wa\.me\/27639119193\?text=/);
+    const sparseBrief = createLeadBriefOnce(false)({
+        requestedService: 'General enquiry',
+        leadReadiness: 'Exploring options',
+        recommendedNextSteps: 'Offer a human consultation if the customer requests one.',
+    });
+
+    assert.doesNotMatch(sparseBrief.summary, /Confirmed requirements:/);
+    assert.throws(() => createLeadBriefOnce(false)({
+        ...baseLeadDetails(),
+        requestedService: 'Managed IT support',
+    }), /only be included for website enquiries/i);
+    assert.throws(() => createLeadBriefOnce(false)({
+        ...baseLeadDetails(),
+        recommendedPackageReason: undefined,
+    }), /must include its fit rationale/i);
+    assert.throws(() => createLeadBriefOnce(false)({
+        ...baseLeadDetails(),
+        requirements: ['Five pages with direct online purchasing and checkout.'],
+    }), /requires consultant scoping before a website package/i);
+    assert.doesNotThrow(() => createLeadBriefOnce(false)({
+        ...baseLeadDetails(),
+        requirements: ['Five pages with a contact form; e-commerce is not required.'],
+    }));
+    assert.throws(() => createLeadBriefOnce(false)({
+        requestedService: 'General enquiry',
+        leadReadiness: 'Exploring options',
+        recommendedNextSteps: 'Offer a human consultation if requested.',
+        recommendedFeatures: ['A product gallery'],
+    }), /only be recommended for website enquiries/i);
     assert.throws(() => createLeadBriefOnce(false)({
         ...baseLeadDetails(),
         requirements: ['Send details to morgan@example.test'],
@@ -327,6 +429,101 @@ test('generated lead summaries exclude contact data without permission and are i
         contactInfo: 'morgan@example.test',
     });
     assert.ok(permittedBrief.summary.includes('Preferred contact: morgan@example.test'));
+});
+
+test('production handover applies verified conversation facts to the model-generated brief', () => {
+    const messages = [
+        { role: 'assistant', content: assistantGreeting },
+        { role: 'user', content: 'Website development' },
+        { role: 'assistant', content: 'What industry is your business in? You can include its name if you wish.' },
+        { role: 'user', content: 'I want a professional website that can sell online' },
+        {
+            role: 'assistant',
+            content: 'For online sales, do you need a product catalogue with quote requests, direct online purchasing, online bookings, or lead generation?',
+        },
+        { role: 'user', content: 'yes' },
+        { role: 'assistant', content: 'Do you currently have a website?' },
+        { role: 'user', content: 'No' },
+        { role: 'assistant', content: 'What pages and features would you like on the website?' },
+        { role: 'user', content: 'Advice and suggest' },
+    ];
+    const details = {
+        ...baseLeadDetails(),
+        businessType: 'I want a professional website that can sell online',
+        objectives: ['Advice and suggest'],
+        requirements: [
+            'Pages and features: Advice and suggest',
+            'Online sales model (customer-confirmed): yes',
+        ],
+    };
+    const brief = createLeadBriefOnce(false, messages)(details);
+
+    assert.equal(brief.details.businessType, undefined);
+    assert.deepEqual(brief.details.objectives, [
+        'I want a professional website that can sell online',
+    ]);
+    assert.equal(brief.details.requirements, undefined);
+    assert.equal(brief.details.recommendedPackage, undefined);
+    assert.equal(brief.details.leadReadiness, 'Exploring options');
+    assert.doesNotMatch(brief.summary, /Advice and suggest|sales model.*yes/i);
+});
+
+test('production handover uses signed discovery facts after their transcript turns expire', () => {
+    const state = {
+        ...createInitialConversationState(),
+        discovery: {
+            ...createEmptyDiscoveryState(),
+            requestedService: 'Website development',
+            facts: {
+                industry: 'Aluminum Windows and Doors manufacturing',
+                objective: 'Look professional and be able to sell online',
+                salesModel: 'Catalogue',
+                timeline: 'In 2weeks time',
+            },
+            offeredRecommendationIds: [],
+            recommendedRecommendationIds: [
+                'product-categories',
+                'installation-gallery',
+                'quotation-whatsapp',
+                'service-area-mobile',
+            ],
+            acceptedRecommendationIds: [
+                'product-categories',
+                'installation-gallery',
+                'quotation-whatsapp',
+                'service-area-mobile',
+            ],
+        },
+    };
+    const expiredTranscript = Array.from({ length: 24 }, (_value, index) => ({
+        role: index % 2 === 0 ? 'assistant' : 'user',
+        content: index % 2 === 0 ? 'Would you like to clarify another detail?' : 'No additional detail.',
+    }));
+    expiredTranscript[23] = { role: 'user', content: 'No additional detail.' };
+    const brief = createLeadBriefOnce(false, expiredTranscript, state.discovery)({
+        requestedService: 'General enquiry',
+        leadReadiness: 'Exploring options',
+        recommendedNextSteps: 'A consultant should confirm the scope.',
+    });
+
+    assert.equal(brief.details.requestedService, 'Website development');
+    assert.equal(brief.details.businessType, 'Aluminum Windows and Doors manufacturing');
+    assert.deepEqual(brief.details.objectives, [
+        'Look professional and be able to sell online',
+    ]);
+    assert.match(brief.details.targetTimeline, /2weeks/i);
+    assert.equal(brief.details.recommendedPackage, 'Standard Business Site — R2,500');
+    assert.match(brief.details.recommendedPackageReason, /confirm page count/i);
+    for (const feature of [
+        'product catalogue',
+        'previous installations',
+        'quotation request form with WhatsApp integration',
+        'service-area information',
+        'mobile-friendly layout',
+    ]) {
+        assert.ok(brief.details.requirements.some(requirement =>
+            requirement.toLowerCase().includes(feature.toLowerCase())), feature);
+    }
 });
 
 test('provider timeout aborts the request and is recognized safely', async () => {

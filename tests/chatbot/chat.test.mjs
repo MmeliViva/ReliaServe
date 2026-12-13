@@ -6,6 +6,15 @@ import { createLocalChatServer } from './mock-server.mjs';
 const greeting = "Welcome to ReliaServe! I'm your digital IT consultant. How can we help your business today?";
 const summaryPermissionPrompt = 'Would you like me to prepare this enquiry summary for review and WhatsApp?';
 const contactPermissionPrompt = 'May I collect your name and a preferred contact method to include in the summary?';
+const websiteAnswers = [
+    'Aluminium doors and windows manufacturing; business name is Cape Aluminium Works',
+    'Generate more local quote enquiries',
+    'We have a simple one-page site that needs replacing',
+    'Five pages with a product gallery and enquiry form',
+    'In a month',
+    'We have a logo and brand colours, product photos are ready, and written content needs work',
+    'No domain yet; we need branded business email and ongoing maintenance; budget is optional and I prefer not to share it',
+];
 let server;
 let baseUrl;
 
@@ -68,6 +77,14 @@ function createConversation(url = baseUrl) {
     };
 }
 
+async function completeDiscovery(conversation, answers) {
+    let result;
+    for (const answer of answers) {
+        result = await conversation.send(answer);
+    }
+    return result;
+}
+
 before(async () => {
     const started = await startServer();
     server = started.server;
@@ -120,11 +137,11 @@ test('local mock validates methods, credentials, history and private-file access
 
 test('the mock provides deterministic discovery flows for each service', async () => {
     const scenarios = [
-        ['Website development', 'What type of business do you run?'],
-        ['Managed IT support', 'What type of business is it?'],
-        ['Cybersecurity', 'What type of business are you protecting?'],
-        ['Backup and recovery', 'What type of business is this for?'],
-        ['Technology consulting', 'What type of business or project is this for?'],
+        ['Website development', 'What industry is your business in? You can include its name if you wish.'],
+        ['Managed IT support', 'What industry is the business in?'],
+        ['Cybersecurity', 'What industry is the business in?'],
+        ['Backup and recovery', 'What industry is the business in?'],
+        ['Technology consulting', 'What industry or business area is this project for?'],
         ['General enquiry', 'What type of business do you run?'],
     ];
 
@@ -141,82 +158,465 @@ test('the mock provides deterministic discovery flows for each service', async (
     }
 });
 
-test('website discovery acknowledges the industry and progresses without repeating questions', async () => {
+test('website discovery covers the extended requirements, remembers answers and avoids repeats', async () => {
     const conversation = createConversation();
-    const answers = [
-        'Aluminium doors and windows manufacturing',
-        'Generate more local quote enquiries',
-        'Five pages',
-        'Product gallery and enquiry form',
-        'We already have a domain',
-    ];
-    const expectedQuestions = [
-        'What type of business do you run?',
-        'What should the website help your business achieve?',
-        'How many pages do you expect it to need?',
-        'What functionality would be useful, such as a contact form or product catalogue?',
-        'Do you already have a domain name?',
-    ];
-
     const first = await conversation.send('Website development');
-    assert.equal(first.payload.text, expectedQuestions[0]);
-    for (let index = 0; index < answers.length; index += 1) {
-        const result = await conversation.send(answers[index]);
-        assert.equal(result.response.status, 200);
-        if (index < expectedQuestions.length - 1) {
-            assert.ok(result.payload.text.includes(expectedQuestions[index + 1]));
-        }
-        if (index === 0) {
-            assert.ok(result.payload.text.includes('Aluminium doors and windows manufacturing'));
-        }
-    }
+    assert.equal(first.payload.text, 'What industry is your business in? You can include its name if you wish.');
+    const complete = await completeDiscovery(conversation, websiteAnswers);
+    assert.equal(complete.response.status, 200);
+    assert.ok(complete.payload.text.includes(summaryPermissionPrompt));
 
-    const complete = conversation.snapshot().messages.at(-1)?.content ?? '';
-    assert.ok(complete.includes(summaryPermissionPrompt));
-    assert.equal(conversation.snapshot().messages.filter(message => message.role === 'assistant' &&
-        message.content.includes(expectedQuestions[1])).length, 1);
+    const history = conversation.snapshot().messages;
+    const assistantReplies = history.filter(message => message.role === 'assistant').map(message => message.content);
+    for (const requestedDetail of [
+        'achieve', 'currently have a website', 'pages', 'features', 'launch',
+        'logo', 'product photos', 'written copy', 'domain',
+    ]) {
+        assert.ok(assistantReplies.some(reply => reply.toLowerCase().includes(requestedDetail)), requestedDetail);
+    }
+    assert.ok(assistantReplies.some(reply => reply.includes('Do you already have a domain name')));
+    assert.ok(assistantReplies.some(reply => reply.includes("Are the site's brand and content assets ready")));
+    assert.ok(assistantReplies.every(reply =>
+        !/domain.{0,60}business email.{0,60}maintenance.{0,60}budget/i.test(reply)));
+    assert.equal(assistantReplies.filter(reply => reply.includes('What should the website help your business achieve?')).length, 1);
+    assert.ok(history.some(message => message.role === 'user' &&
+        message.content.includes('business name is Cape Aluminium Works')));
 });
 
-test('managed IT, cybersecurity and backup discovery ask service-specific questions', async () => {
+test('advice requests produce industry-aware suggestions and stay separate from confirmed requirements', async () => {
+    const conversation = createConversation();
+    await conversation.send('Website development');
+    await conversation.send('Aluminium doors and windows manufacturing');
+    await conversation.send('Generate more local quote enquiries');
+
+    const advice = await conversation.send('Make suggestion and advice');
+    assert.match(advice.payload.text, /product catalogue.*product categories/i);
+    assert.match(advice.payload.text, /previous installations/i);
+    assert.match(advice.payload.text, /quotation request form with WhatsApp integration/i);
+    assert.match(advice.payload.text, /service-area information and a mobile-friendly layout/i);
+    assert.match(advice.payload.text, /Which of these suggestions would you like to include/i);
+    assert.equal((advice.payload.text.match(/\?/g) ?? []).length, 1);
+
+    const featureChoice = await conversation.send('Product categories and a quote request form');
+    assert.match(featureChoice.payload.text, /Do you currently have a website/);
+    const noWebsite = await conversation.send('No');
+    assert.match(noWebsite.payload.text, /When would you ideally like to launch/);
+    const handover = await conversation.send('Please prepare a summary now.');
+    assert.ok(handover.payload.text.includes(summaryPermissionPrompt));
+    await conversation.send('Yes, please.');
+    const brief = await conversation.send('No thanks.');
+    assert.ok(brief.payload.leadBrief.details.recommendedFeatures
+        .some(feature => feature.includes('product catalogue')));
+    assert.ok(brief.payload.leadBrief.details.requirements
+        .some(requirement => requirement.includes('Existing website: No, none currently.')));
+    assert.ok(brief.payload.leadBrief.summary.includes('Recommended website features (not confirmed requirements):'));
+    assert.equal(brief.payload.leadBrief.details.requirements
+        .some(requirement => /suggest|advice/i.test(requirement)), false);
+    assert.equal(brief.payload.leadBrief.summary.includes('Make suggestion and advice'), false);
+
+    const retail = createConversation();
+    await retail.send('Website development');
+    await retail.send('Retail clothing shop');
+    const objective = await retail.send('We want to sell online.');
+    assert.match(objective.payload.text, /product catalogue with quote requests, direct online purchasing, online bookings, or lead generation/i);
+    const adviceWhileUncertain = await retail.send("I don't know");
+    assert.match(adviceWhileUncertain.payload.text, /Product categories and clear product information/);
+    assert.match(adviceWhileUncertain.payload.text, /product catalogue with quote requests, direct online purchasing/);
+    const catalogueChoice = await retail.send('A product catalogue with quote requests, not direct purchases.');
+    assert.match(catalogueChoice.payload.text, /Do you currently have a website/);
+
+    const adviceVariants = createConversation();
+    await adviceVariants.send('Website development');
+    await adviceVariants.send('Retail clothing store');
+    await adviceVariants.send('Generate more local enquiries');
+    for (const phrase of [
+        'Suggest',
+        'Could you suggest something?',
+        'Advise me',
+        'What do you recommend?',
+        'What would be best for my business?',
+        'You decide',
+        'Help me choose',
+        "I don't know",
+    ]) {
+        const reply = await adviceVariants.send(phrase);
+        assert.match(reply.payload.text, /suggestions, not confirmed requirements/i, phrase);
+        assert.match(reply.payload.text, /Which of these suggestions would you like to include/i);
+    }
+});
+
+test('regression: accepted website recommendations and early discovery facts survive summary consent', async () => {
+    const conversation = createConversation();
+    for (const customerMessage of [
+        'Website development',
+        'Aluminum Windows and Doors manufacturing',
+        'Look professional and be able to sell online',
+        'All and also please advice',
+        'Catalogue',
+        'no',
+        'Please advice and suggest',
+        'All are fine and perfact for my business',
+        'In 2weeks time',
+        'nothing is ready',
+        'no',
+    ]) {
+        await conversation.send(customerMessage);
+    }
+
+    await conversation.send('Yes, please.');
+    const declinedContact = await conversation.send('No thanks.');
+    assert.ok(conversation.snapshot().messages.length <= 24);
+    assert.equal(conversation.snapshot().messages
+        .some(message => message.role === 'user' && message.content === 'Website development'), false);
+    const details = declinedContact.payload.leadBrief.details;
+    const confirmedRequirements = details.requirements?.join('\n') ?? '';
+    const failures = [];
+
+    if (details.requestedService !== 'Website development') {
+        failures.push(`requestedService=${details.requestedService}`);
+    }
+    if (!/aluminum windows and doors manufacturing/i.test(details.businessType ?? '')) {
+        failures.push(`businessType=${details.businessType ?? 'omitted'}`);
+    }
+    if (!details.objectives?.some(objective => /professional.*sell online/i.test(objective))) {
+        failures.push(`objectives=${JSON.stringify(details.objectives ?? [])}`);
+    }
+    for (const [label, pattern] of [
+        ['product catalogue', /product catalogue/i],
+        ['installation gallery', /installation gallery|previous installations/i],
+        ['quotation request form', /quotation request form|quote request form/i],
+        ['WhatsApp integration', /WhatsApp integration/i],
+        ['service-area information', /service-area information/i],
+        ['mobile-friendly layout', /mobile-friendly/i],
+    ]) {
+        if (!pattern.test(confirmedRequirements)) {
+            failures.push(`unconfirmed or missing accepted recommendation: ${label}`);
+        }
+    }
+    if (!/2\s*weeks?/i.test(details.targetTimeline ?? '')) {
+        failures.push(`targetTimeline=${details.targetTimeline ?? 'omitted'}`);
+    }
+    if (details.recommendedPackage !== 'Standard Business Site — R2,500') {
+        failures.push(`recommendedPackage=${details.recommendedPackage ?? 'omitted'}`);
+    }
+    if (!/confirm page count/i.test(details.recommendedPackageReason ?? '')) {
+        failures.push('package recommendation is not clearly conditional on page count');
+    }
+    if (!details.outstandingQuestions?.some(question => /page count/i.test(question))) {
+        failures.push('page-count confirmation is not listed as outstanding');
+    }
+    if (!declinedContact.payload.leadBrief.summary.includes(
+        'Payment terms: 50% deposit to begin work; remaining balance before launch.',
+    )) {
+        failures.push('published 50% deposit terms are missing');
+    }
+    if (/guarantee|delivered in 2 weeks/i.test(declinedContact.payload.leadBrief.summary)) {
+        failures.push('two-week target is presented as a guarantee');
+    }
+
+    assert.deepEqual(failures, [], `handover lost confirmed discovery facts: ${failures.join('; ')}`);
+});
+
+test('regression: website objective is not classified as the business industry', async () => {
+    const conversation = createConversation();
+    await conversation.send('Website development');
+    const objectiveReply = await conversation.send('I want a professional website that can sell online');
+    assert.match(objectiveReply.payload.text, /industry unconfirmed/i);
+    assert.match(objectiveReply.payload.text, /what industry is your business in/i);
+
+    await conversation.send('Please prepare a summary now.');
+    await conversation.send('Yes, please.');
+    const brief = await conversation.send('No thanks.');
+    assert.equal(brief.payload.leadBrief.details.businessType, undefined);
+    assert.deepEqual(brief.payload.leadBrief.details.objectives, [
+        'I want a professional website that can sell online',
+    ]);
+});
+
+test('regression: an affirmative answer does not select an online sales model', async () => {
+    const conversation = createConversation();
+    await conversation.send('Website development');
+    await conversation.send('Retail clothing');
+    const salesQuestion = await conversation.send('I want a professional website that can sell online');
+    assert.match(salesQuestion.payload.text, /product catalogue with quote requests, direct online purchasing/i);
+
+    const ambiguousAnswer = await conversation.send('yes');
+    assert.match(ambiguousAnswer.payload.text, /which option|which one|do you mean/i);
+    assert.match(ambiguousAnswer.payload.text, /catalogue|purchasing|bookings|lead generation/i);
+    const explicitChoice = await conversation.send('A product catalogue with quote requests');
+    assert.match(explicitChoice.payload.text, /Do you currently have a website/i);
+});
+
+test('regression: “Advice and suggest” receives advice and is not captured as a requirement', async () => {
+    const conversation = createConversation();
+    await conversation.send('Website development');
+    await conversation.send('Retail clothing');
+    await conversation.send('Generate more local enquiries');
+    await conversation.send('No');
+
+    const adviceReply = await conversation.send('Advice and suggest');
+    assert.match(adviceReply.payload.text, /suggestions?, not confirmed requirements/i);
+    assert.match(adviceReply.payload.text, /product categories|enquiry|mobile-friendly/i);
+    assert.notEqual(adviceReply.payload.text, 'When would you ideally like to launch?');
+
+    const handover = await conversation.send('Please prepare a summary now.');
+    assert.ok(handover.payload.text.includes(summaryPermissionPrompt));
+    await conversation.send('Yes, please.');
+    const brief = await conversation.send('No thanks.');
+    assert.equal(brief.payload.leadBrief.details.requirements
+        .some(requirement => /Advice and suggest/i.test(requirement)), false);
+});
+
+test('regression: incomplete website facts do not qualify as identified requirements', async () => {
+    const conversation = createConversation();
+    await conversation.send('Website development');
+    await conversation.send('I want a professional website that can sell online');
+    await conversation.send('Retail clothing');
+    await conversation.send('yes');
+    await conversation.send('Advice and suggest');
+    await conversation.send('Please prepare a summary now.');
+    await conversation.send('Yes, please.');
+    const brief = await conversation.send('No thanks.');
+    assert.equal(brief.payload.leadBrief.details.leadReadiness, 'Exploring options');
+});
+
+test('direct e-commerce is distinguished from catalogue enquiries and is not assigned a published package', async () => {
+    const catalogue = createConversation();
+    await catalogue.send('Website development');
+    await catalogue.send('Retail clothing shop');
+    await catalogue.send('We want to sell online.');
+    await catalogue.send('A product catalogue with quote requests, not direct purchases.');
+    await catalogue.send('No');
+    await catalogue.send('Five pages with product categories and a quotation form.');
+    const catalogueHandover = await catalogue.send('Please prepare a summary now.');
+    assert.ok(catalogueHandover.payload.text.includes(summaryPermissionPrompt));
+    await catalogue.send('Yes, please.');
+    const catalogueBrief = await catalogue.send('No thanks.');
+    assert.equal(catalogueBrief.payload.leadBrief.details.recommendedPackage, 'Standard Business Site — R2,500');
+    assert.ok(catalogueBrief.payload.leadBrief.details.requirements
+        .some(requirement => requirement.includes('product catalogue with quote requests')));
+
+    const ecommerce = createConversation();
+    await ecommerce.send('Website development');
+    await ecommerce.send('Retail clothing shop');
+    await ecommerce.send('We want to sell online.');
+    const purchaseModel = await ecommerce.send('Direct online purchasing with checkout.');
+    assert.match(purchaseModel.payload.text, /Do you currently have a website/);
+    await ecommerce.send('No');
+    await ecommerce.send('Eight pages with product information and direct online purchases.');
+    const ecommerceHandover = await ecommerce.send('Please prepare a summary now.');
+    assert.ok(ecommerceHandover.payload.text.includes(summaryPermissionPrompt));
+    await ecommerce.send('Yes, please.');
+    const ecommerceBrief = await ecommerce.send('No thanks.');
+    assert.equal(ecommerceBrief.payload.leadBrief.details.recommendedPackage, undefined);
+    assert.ok(ecommerceBrief.payload.leadBrief.details.assumptionsAndRecommendations
+        .some(item => /e-commerce pricing or functionality/i.test(item)));
+    assert.ok(ecommerceBrief.payload.leadBrief.details.outstandingQuestions
+        .some(item => /confirm direct online purchasing scope and pricing/i.test(item)));
+    assert.doesNotMatch(ecommerceBrief.payload.leadBrief.summary, /R1,500|R2,500|R4,200/);
+
+    const unclearScope = createConversation();
+    await unclearScope.send('Website development');
+    await unclearScope.send('Retail');
+    await unclearScope.send('Generate more enquiries');
+    await unclearScope.send('No');
+    await unclearScope.send('Five pages');
+    const conditionalHandover = await unclearScope.send('Please prepare a summary now.');
+    assert.ok(conditionalHandover.payload.text.includes(summaryPermissionPrompt));
+    await unclearScope.send('Yes, please.');
+    const conditionalBrief = await unclearScope.send('No thanks.');
+    assert.equal(conditionalBrief.payload.leadBrief.details.recommendedPackage, undefined);
+    assert.ok(conditionalBrief.payload.leadBrief.details.assumptionsAndRecommendations
+        .some(item => /package choice is conditional/i.test(item)));
+    assert.ok(conditionalBrief.payload.leadBrief.details.outstandingQuestions
+        .some(item => /main customer journey and required functionality/i.test(item)));
+});
+
+test('ambiguous short answers are clarified and relative timelines are normalized', async () => {
+    const conversation = createConversation();
+    await conversation.send('Website development');
+    await conversation.send('Retail');
+    await conversation.send('Generate local enquiries');
+    const clarification = await conversation.send('N0');
+    assert.match(clarification.payload.text, /read "N0" as a typo/i);
+    assert.match(clarification.payload.text, /Do you currently have a website/);
+    const noWebsite = await conversation.send('No');
+    assert.match(noWebsite.payload.text, /What pages and features/);
+    await conversation.send('Five pages and a quote request form');
+    assert.match((await conversation.send('in a month')).payload.text, /brand and content assets ready/);
+    const handover = await conversation.send('Please prepare a summary now.');
+    assert.ok(handover.payload.text.includes(summaryPermissionPrompt));
+    await conversation.send('Yes, please.');
+    const brief = await conversation.send('No thanks.');
+    assert.equal(brief.payload.leadBrief.details.targetTimeline, 'Approximately one month');
+});
+
+test('extended discovery stays within the signed 24-message window and does not fabricate expired details', async () => {
+    const conversation = createConversation();
+    await conversation.send('Website development');
+    await conversation.send('An aluminium windows manufacturer');
+    await conversation.send('Generate local quote enquiries');
+    await conversation.send('Suggest');
+    for (const answer of websiteAnswers.slice(2)) {
+        await conversation.send(answer);
+    }
+    assert.ok(conversation.snapshot().messages.length <= 24);
+
+    const overLimit = await postChat(Array.from({ length: 25 }, (_value, index) => ({
+        role: index === 24 ? 'user' : 'assistant',
+        content: `History item ${index}`,
+    })));
+    assert.equal(overLimit.response.status, 400);
+
+    for (let index = 0; index < 6; index += 1) {
+        const answer = await conversation.send('How much are the website packages?');
+        assert.match(answer.payload.text, /R1,500.*R2,500.*R4,200/);
+        assert.ok(conversation.snapshot().messages.length <= 24);
+    }
+    await conversation.send('Yes, please.');
+    const brief = await conversation.send('No thanks.');
+    assert.ok(brief.payload.leadBrief);
+    assert.equal(brief.payload.leadBrief.details.businessType, undefined);
+    assert.ok(brief.payload.leadBrief.details.requirements
+        .every(requirement => !requirement.includes('How much are the website packages?')));
+});
+
+test('service selection and customer corrections update retained discovery facts', async () => {
+    const conversation = createConversation();
+    await conversation.send('Website development');
+    await conversation.send('Aluminium window manufacturing');
+    const switched = await conversation.send('Actually, switch to Managed IT support.');
+    assert.match(switched.payload.text, /people and computers need support/i);
+
+    await conversation.send('12 employees and 8 computers');
+    const correctedIndustry = await conversation.send('Actually, our industry is automotive repair.');
+    assert.match(correctedIndustry.payload.text, /operating systems|infrastructure/i);
+
+    await conversation.send('Please prepare a summary now.');
+    await conversation.send('Yes, please.');
+    const brief = await conversation.send('No thanks.');
+    assert.equal(brief.payload.leadBrief.details.requestedService, 'Managed IT support');
+    assert.equal(brief.payload.leadBrief.details.businessType, 'automotive repair');
+    assert.ok(brief.payload.leadBrief.details.requirements
+        .some(requirement => /12 employees and 8 computers/i.test(requirement)));
+    assert.equal(brief.payload.leadBrief.details.recommendedPackage, undefined);
+});
+
+test('managed IT, cybersecurity, backup and consulting discovery cover service-specific details', async () => {
     const scenarios = [
         {
             service: 'Managed IT support',
-            expected: [
-                'How many employees need IT support?',
-                'How many computers, phones and other work devices do they use?',
-                'What does your current IT environment look like?',
-                'What technical challenge is affecting the team most?',
+            answers: [
+                'Manufacturing', '12 employees and 10 computers',
+                'Windows 11; small office network; current local provider',
+                'Some PCs are slow and Wi-Fi drops; we have no backups',
+                'Remote support preferred; production is delayed but staff can still work',
             ],
+            fragments: ['people and computers', 'operating systems', 'infrastructure or IT support', 'performance or network', 'remote or on-site', 'affecting work or urgency'],
+            recommendation: 'Backup and recovery planning',
         },
         {
             service: 'Cybersecurity',
-            expected: [
-                'What security concern is most important to address?',
-                'What endpoint or email protections are already in place?',
-                'How are important business files currently backed up?',
-                'Would staff security-awareness guidance be useful?',
+            answers: [
+                'Retail', 'Phishing emails concern us; no active incident',
+                'Windows Defender and basic email spam filtering',
+                'Updates are irregular; staff accounts use separate logins; no policy; awareness guidance would help',
+                'No backups currently',
             ],
+            fragments: ['security concern', 'incident active or suspected', 'endpoint and email protections', 'software updates, staff access', 'security policies and awareness', 'backed up'],
+            recommendation: 'Backup and recovery planning',
         },
         {
             service: 'Backup and recovery',
-            expected: [
-                'What business data would be most important to recover?',
-                'How are those files backed up today, if at all?',
-                'What recovery time or restoration requirements do you have?',
+            answers: [
+                'Professional services', 'Client records and accounting data',
+                'External drive plus cloud storage, backed up daily',
+                'We lost a file last year',
+                'Restore within one working day; continuity during disruption matters',
             ],
+            fragments: ['critical to recover', 'cloud or local storage and frequency', 'data loss', 'recovery requirements or continuity'],
+            recommendation: 'Business continuity planning',
+        },
+        {
+            service: 'Technology consulting',
+            answers: [
+                'Distribution', 'Reduce manual order processing; staff retype orders from emails',
+                'Accounting and inventory systems',
+                'We need order integration and a workflow improvement assessment',
+                'Six months; budget to be discussed',
+            ],
+            fragments: ['business objective or operational challenge', 'software systems', 'integrations or a workflow improvement', 'timeline'],
+            recommendation: 'process-improvement opportunity',
         },
     ];
 
     for (const scenario of scenarios) {
         const conversation = createConversation();
-        await conversation.send(scenario.service);
-        let next = await conversation.send('A South African manufacturer with 12 employees.');
-        assert.ok(next.payload.text.includes(scenario.expected[0]));
-        for (let index = 1; index < scenario.expected.length; index += 1) {
-            next = await conversation.send(`Test answer ${index}`);
-            assert.ok(next.payload.text.includes(scenario.expected[index]), scenario.service);
+        const first = await conversation.send(scenario.service);
+        assert.match(first.payload.text, /industry|business area/i);
+        const complete = await completeDiscovery(conversation, scenario.answers);
+        assert.ok(complete.payload.text.includes(summaryPermissionPrompt), scenario.service);
+        const assistantHistory = conversation.snapshot().messages
+            .filter(message => message.role === 'assistant')
+            .map(message => message.content.toLowerCase())
+            .join(' ');
+        for (const fragment of scenario.fragments) {
+            assert.ok(assistantHistory.includes(fragment.toLowerCase()), `${scenario.service}: ${fragment}`);
         }
+        await conversation.send('Yes, please.');
+        const brief = await conversation.send('No thanks.');
+        assert.ok(brief.payload.leadBrief, scenario.service);
+        assert.equal(brief.payload.leadBrief.details.leadReadiness, 'Requirements identified');
+        assert.ok(brief.payload.leadBrief.details.additionalServiceRecommendations
+            .some(requirement => requirement.includes(scenario.recommendation)), scenario.service);
     }
+});
+
+test('optional discovery can be declined, direct pricing questions are answered, and handover can happen early', async () => {
+    const conversation = createConversation();
+    await conversation.send('Website development');
+    const pricing = await conversation.send('How much are the website packages?');
+    assert.match(pricing.payload.text, /R1,500.*R2,500.*R4,200/);
+    assert.match(pricing.payload.text, /50% deposit/);
+
+    await conversation.send('A local service business');
+    const earlyHandover = await conversation.send('Please prepare a summary now; I would like to speak with a consultant.');
+    assert.ok(earlyHandover.payload.text.includes(summaryPermissionPrompt));
+    assert.equal(earlyHandover.payload.consentPrompt, 'summary');
+    await conversation.send('Yes, please.');
+    const consultantBrief = await conversation.send('No thanks.');
+    assert.equal(consultantBrief.payload.leadBrief.details.leadReadiness, 'Ready for consultation');
+    assert.equal('requirements' in consultantBrief.payload.leadBrief.details, false);
+});
+
+test('lead readiness distinguishes exploration, quotation requests and urgent incidents', async () => {
+    const exploring = createConversation();
+    await exploring.send('Website development');
+    await exploring.send('Retail');
+    const exploringSummary = await completeDiscovery(exploring, ['Skip', 'Skip', 'Skip', 'Skip', 'Skip', 'Skip']);
+    assert.ok(exploringSummary.payload.text.includes(summaryPermissionPrompt));
+    await exploring.send('Yes, please.');
+    const exploringBrief = await exploring.send('No thanks.');
+    assert.equal(exploringBrief.payload.leadBrief.details.leadReadiness, 'Exploring options');
+
+    const quotation = createConversation();
+    await quotation.send('Website development');
+    const quotationSummary = await completeDiscovery(quotation, [...websiteAnswers.slice(0, 6), 'We need a quote']);
+    assert.ok(quotationSummary.payload.text.includes(summaryPermissionPrompt));
+    await quotation.send('Yes, please.');
+    const quotationBrief = await quotation.send('No thanks.');
+    assert.equal(quotationBrief.payload.leadBrief.details.leadReadiness, 'Ready for quotation');
+
+    const urgent = createConversation();
+    await urgent.send('Cybersecurity');
+    const incident = await urgent.send('We suspect ransomware is affecting active systems.');
+    assert.match(incident.payload.text, /incident happening right now/i);
+    await urgent.send('The finance server appears affected.');
+    const urgentSummary = await urgent.send('Please prepare a summary now.');
+    assert.ok(urgentSummary.payload.text.includes(summaryPermissionPrompt));
+    await urgent.send('Yes, please.');
+    const urgentBrief = await urgent.send('No thanks.');
+    assert.equal(urgentBrief.payload.leadBrief.details.leadReadiness, 'Urgent technical assistance');
 });
 
 test('urgent IT and security incidents are triaged before routine business questions', async () => {
@@ -225,7 +625,7 @@ test('urgent IT and security incidents are triaged before routine business quest
     const outage = await itConversation.send('Our production server is down and staff cannot work.');
     assert.match(outage.payload.text, /Which systems are affected/);
     const scope = await itConversation.send('The server and production email are affected.');
-    assert.match(scope.payload.text, /What type of business is it/);
+    assert.match(scope.payload.text, /What industry is the business in/);
 
     const securityConversation = createConversation();
     await securityConversation.send('Cybersecurity');
@@ -244,17 +644,7 @@ test('mock preserves UTF-8 industry names in replies', async () => {
 test('summary and contact consent use natural replies and contact remains optional', async () => {
     const conversation = createConversation();
     await conversation.send('Website development');
-    const answers = [
-        'A local aluminium manufacturer',
-        'More quote enquiries',
-        'Five pages',
-        'Product gallery and enquiry form',
-        'Yes, I own the domain',
-    ];
-    let result;
-    for (const answer of answers) {
-        result = await conversation.send(answer);
-    }
+    const result = await completeDiscovery(conversation, websiteAnswers);
     assert.ok(result.payload.text.includes(summaryPermissionPrompt));
     assert.equal(result.payload.consentPrompt, 'summary');
 
@@ -266,13 +656,23 @@ test('summary and contact consent use natural replies and contact remains option
     assert.ok(brief.payload.leadBrief);
     assert.equal('contactInfo' in brief.payload.leadBrief.details, false);
     assert.match(brief.payload.leadBrief.whatsappUrl, /^https:\/\/wa\.me\/27639119193\?text=/);
-    assert.ok(brief.payload.leadBrief.summary.includes('Business type: A local aluminium manufacturer'));
-    assert.deepEqual(brief.payload.leadBrief.details.requirements, [
-        'Website objective: More quote enquiries',
-        'Pages: Five pages',
-        'Functionality: Product gallery and enquiry form',
-        'Domain: Yes, I own the domain',
-    ]);
+    assert.ok(brief.payload.leadBrief.summary.includes('Industry/business type: Aluminium doors and windows manufacturing'));
+    assert.ok(brief.payload.leadBrief.summary.includes('Business name: Cape Aluminium Works'));
+    assert.ok(brief.payload.leadBrief.details.objectives.some(objective => objective.includes('Generate more local quote enquiries')));
+    assert.ok(brief.payload.leadBrief.details.currentChallenges.some(challenge => challenge.includes('one-page site that needs replacing')));
+    assert.equal(brief.payload.leadBrief.details.requirements
+        .some(requirement => requirement.startsWith('Existing website:')), false);
+    assert.equal(brief.payload.leadBrief.details.leadReadiness, 'Requirements identified');
+    assert.equal(brief.payload.leadBrief.details.recommendedPackage, 'Standard Business Site — R2,500');
+    assert.ok(brief.payload.leadBrief.details.requirements.some(requirement => requirement.includes('Domain requirement')));
+    assert.ok(brief.payload.leadBrief.details.requirements.some(requirement => requirement.includes('Business email')));
+    assert.ok(brief.payload.leadBrief.details.requirements.some(requirement => requirement.includes('Website maintenance')));
+    assert.ok(brief.payload.leadBrief.details.additionalServiceRecommendations.some(requirement => requirement.includes('Domain setup help')));
+    assert.ok(brief.payload.leadBrief.details.additionalServiceRecommendations.some(requirement => requirement.includes('priority care option')));
+    assert.ok(brief.payload.leadBrief.details.recommendedPackageReason.includes('five-page limit'));
+    assert.ok(brief.payload.leadBrief.summary.includes('Recommended website package and published price: Standard Business Site — R2,500'));
+    assert.ok(brief.payload.leadBrief.summary.includes('Package fit:'));
+    assert.ok(brief.payload.leadBrief.details.outstandingQuestions.some(question => question.includes('budget')));
     assert.equal(brief.payload.contactPermissionGranted, false);
 
     const duplicate = await conversation.send('Thank you.');
@@ -283,25 +683,31 @@ test('summary and contact consent use natural replies and contact remains option
 test('contact details enter a summary only after separate permission', async () => {
     const conversation = createConversation();
     await conversation.send('Website development');
-    for (const answer of [
-        'A local manufacturer',
-        'More quote enquiries',
-        'Five pages',
-        'Product gallery',
-        'The domain is registered',
-    ]) {
-        await conversation.send(answer);
-    }
+    await completeDiscovery(conversation, websiteAnswers);
     await conversation.send("I'd appreciate you preparing it.");
     const contactPermission = await conversation.send('Sure, please.');
-    assert.match(contactPermission.payload.text, /What name should I use/);
+    assert.match(contactPermission.payload.text, /Optional: what name/);
     assert.equal(contactPermission.payload.contactPermissionGranted, true);
     await conversation.send('Morgan');
-    await conversation.send('Cape Aluminium Works');
     const brief = await conversation.send('morgan@example.test');
     assert.equal(brief.payload.leadBrief.details.clientName, 'Morgan');
     assert.equal(brief.payload.leadBrief.details.businessName, 'Cape Aluminium Works');
     assert.equal(brief.payload.leadBrief.details.contactInfo, 'morgan@example.test');
+});
+
+test('contact fields remain optional after contact permission is granted', async () => {
+    const conversation = createConversation();
+    await conversation.send('Backup and recovery');
+    await conversation.send('Professional services');
+    const handover = await conversation.send('Please prepare a summary now.');
+    assert.ok(handover.payload.text.includes(summaryPermissionPrompt));
+    await conversation.send('Yes, please.');
+    await conversation.send('Yes, please.');
+    const brief = await conversation.send('Skip');
+    assert.ok(brief.payload.leadBrief);
+    assert.equal('clientName' in brief.payload.leadBrief.details, false);
+    assert.equal('contactInfo' in brief.payload.leadBrief.details, false);
+    assert.equal(brief.payload.contactPermissionGranted, true);
 });
 
 test('contact details are redacted before consent and withdrawal clears conversation state', async () => {
@@ -318,26 +724,17 @@ test('contact details are redacted before consent and withdrawal clears conversa
 
     const consented = createConversation();
     await consented.send('Website development');
-    for (const answer of [
-        'A local manufacturer',
-        'More enquiries',
-        'Five pages',
-        'Product gallery',
-        'The domain is registered',
-    ]) {
-        await consented.send(answer);
-    }
+    await completeDiscovery(consented, websiteAnswers);
     await consented.send('Yes, that would be helpful.');
     await consented.send('Yes, please.');
     await consented.send('Morgan');
-    await consented.send('Cape Aluminium Works');
     await consented.send('morgan@example.test');
     const withdrawal = await consented.send('I withdraw my consent and want you to delete my contact details.');
     assert.equal(withdrawal.payload.clearConversation, true);
     assert.equal(withdrawal.payload.leadBrief, undefined);
     assert.deepEqual(consented.snapshot().messages, [{ role: 'assistant', content: greeting }]);
     const fresh = await consented.send('Cybersecurity');
-    assert.equal(fresh.payload.text, 'What type of business are you protecting?');
+    assert.equal(fresh.payload.text, 'What industry is the business in?');
 });
 
 test('new conversation discards prior context and starts cleanly', async () => {
@@ -348,7 +745,7 @@ test('new conversation discards prior context and starts cleanly', async () => {
     assert.deepEqual(conversation.snapshot().messages, [{ role: 'assistant', content: greeting }]);
     assert.equal(conversation.snapshot().conversationToken, undefined);
     const first = await conversation.send('Cybersecurity');
-    assert.equal(first.payload.text, 'What type of business are you protecting?');
+    assert.equal(first.payload.text, 'What industry is the business in?');
 });
 
 test('typed reset requests clear signed history and consent state', async () => {
@@ -401,8 +798,20 @@ test('AI service descriptions are grounded in the published service pages', asyn
         }
     }
 
+    for (const discoveryDetail of [
+        'existing website', 'target launch', 'logo/branding', 'product photographs',
+        'business email', 'maintenance interest', 'optional budget', 'operating systems',
+        'remote/on-site support', 'business disruption/urgency', 'endpoint and email protection',
+        'access management', 'existing policies', 'backup frequency', 'previous data loss',
+        'continuity concerns', 'repetitive manual processes', 'integration requirements',
+    ]) {
+        assert.ok(apiSource.toLowerCase().includes(discoveryDetail.toLowerCase()), discoveryDetail);
+    }
+
     assert.match(apiSource, /Do not imply that operational security monitoring, a SOC or advanced security operations are standard services/);
     assert.match(apiSource, /Never guarantee restore success or claim Acronis partnership\/certification/);
+    assert.match(apiSource, /Do not diagnose without sufficient evidence/);
+    assert.match(apiSource, /do not promise savings, outcomes or unsupported capabilities/i);
 });
 
 test('price.html redirects and website packages match the exact published prices', async () => {
@@ -429,6 +838,8 @@ test('price.html redirects and website packages match the exact published prices
     assert.match(visibleWebText, /Priority care option/);
     assert.doesNotMatch(`${visibleWebText}\n${apiSource}`, /\bR\s?350(?:\s*\/\s*mo(?:nth)?)?\b/i);
     assert.match(apiSource, /Do not invent a care-plan price; confirm it with a consultant/);
+    assert.match(apiSource, /50% deposit to begin work/);
+    assert.match(apiSource, /Never invent additional-service prices/);
 });
 
 test('unavailable mock mode returns a user-safe error without external credentials', async () => {

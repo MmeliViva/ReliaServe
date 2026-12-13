@@ -5,7 +5,7 @@
   "main": "index.js",
   "scripts": {
     "test": "node --experimental-strip-types --test tests/chatbot/*.test.mjs",
-    "chatbot:mock": "node tests/chatbot/mock-server.mjs"
+    "chatbot:mock": "node --experimental-strip-types tests/chatbot/mock-server.mjs"
   },
   "repository": {
     "type": "git",

@@ -1,5 +1,9 @@
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
+import {
+    createEmptyDiscoveryState,
+    discoveryStateSchema,
+} from './chat-intelligence.ts';
 
 export const assistantGreeting = "Welcome to ReliaServe! I'm your digital IT consultant. How can we help your business today?";
 export const summaryPermissionPrompt = 'Would you like me to prepare this enquiry summary for review and WhatsApp?';
@@ -50,6 +54,7 @@ const conversationStateSchema = z.object({
     contactConsent: z.boolean(),
     pendingConsent: z.enum(['summary', 'contact']).nullable(),
     leadBriefCreated: z.boolean(),
+    discovery: discoveryStateSchema.default(createEmptyDiscoveryState()),
     expiresAt: z.number().int().positive(),
 }).strict().refine(state =>
     (!state.contactConsent || state.summaryConsent) &&
@@ -103,6 +108,7 @@ export function createInitialConversationState(): ConversationState {
         contactConsent: false,
         pendingConsent: null,
         leadBriefCreated: false,
+        discovery: createEmptyDiscoveryState(),
     };
 }
 
@@ -131,7 +137,11 @@ export function createConversationToken(
     });
     const encodedClaims = Buffer.from(JSON.stringify(claims)).toString('base64url');
     const signature = createHmac('sha256', signingSecret).update(encodedClaims).digest('base64url');
-    return `${encodedClaims}.${signature}`;
+    const token = `${encodedClaims}.${signature}`;
+    if (token.length > 2048) {
+        throw new Error('Signed conversation state exceeds the token size limit.');
+    }
+    return token;
 }
 
 export function verifyConversationToken(
@@ -166,7 +176,11 @@ export function verifyConversationToken(
     }
 
     try {
-        const claims = conversationStateSchema.parse(JSON.parse(Buffer.from(encodedClaims, 'base64url').toString('utf8')));
+        const decodedClaims = Buffer.from(encodedClaims, 'base64url');
+        if (decodedClaims.toString('base64url') !== encodedClaims) {
+            return null;
+        }
+        const claims = conversationStateSchema.parse(JSON.parse(decodedClaims.toString('utf8')));
         if (claims.expiresAt <= now || claims.historyDigest !== digestHistory(historyPrefix)) {
             return null;
         }
@@ -249,6 +263,7 @@ export function advanceConsentState(
                 contactConsent: false,
                 pendingConsent: null,
                 leadBriefCreated: false,
+                discovery: createEmptyDiscoveryState(),
             },
             withdrawn: true,
         };

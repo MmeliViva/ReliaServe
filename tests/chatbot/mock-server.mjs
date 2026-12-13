@@ -1,8 +1,35 @@
-import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
 import { readFile, stat } from 'node:fs/promises';
 import { extname, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+    analyzeConversation,
+    classifyLeadReadiness,
+    createDeterministicIntelligenceReply,
+    createEmptyDiscoveryState,
+    discoveryFlows,
+    getPreliminaryWebsitePackage,
+    isAdviceRequest,
+    isOptionalAnswer,
+    normalizeTimeline,
+    onlineSalesQuestion,
+    recommendationLabelsFor,
+    recordPresentedRecommendations,
+    resolveEnquiryService,
+    selectDiscoveryQuestion,
+    updateDiscoveryState,
+    websiteRecommendations,
+} from '../../api/chat-intelligence.ts';
+import {
+    advanceConsentState,
+    classifyConsentReply,
+    createConversationToken as signConversationToken,
+    createInitialConversationState as createSecureInitialConversationState,
+    hasValidInitialHistory,
+    isConsentWithdrawal,
+    redactPersonalContactInfo,
+    verifyConversationToken as verifySecureConversationToken,
+} from '../../api/chat-security.ts';
 
 const projectRoot = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 const summaryPermissionPrompt = 'Would you like me to prepare this enquiry summary for review and WhatsApp?';
@@ -23,12 +50,20 @@ const placeholderCredentialValues = /^(?:<[^>]+>|\[redacted\]|redacted|removed|n
 const credentialProcessWords = /^(?:ask|bearer|change|credential|credentials|keep|manage|never|please|protect|redact|remove|reset|rotate|secure|store|token|tokens|update|use|value|should|must|do|not)$/i;
 const emailPattern = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi;
 const phonePattern = /(?:^|[^\w])(\+?\d[\d\s().-]{7,}\d)(?!\w)/g;
-const affirmativeConsentPatterns = [
-    /^(?:yes|yeah|yep|sure|okay|ok|absolutely)(?:[,\s]+(?:(?:please(?:\s+(?:do|prepare|create|include(?: it)?))?|go ahead|go for it|proceed|let's do it|that (?:would be|sounds) (?:helpful|great|good)|sounds (?:good|great)(?: to me)?|that's fine|that is fine|thank you))?)[.!]?$/i,
-    /^(?:please (?:do|prepare|create|include(?: it)?)|go ahead|go for it|i agree|i consent|you may|sounds (?:good|great)(?: to me)?|that(?:'s| is) fine|that(?: would be| sounds) (?:helpful|great|good)|i(?:'d| would) (?:like|love) (?:that|it|you to (?:prepare|create|include|proceed)(?: it)?)|i(?:'d| would) appreciate (?:that|it|you (?:preparing|creating|including) it)|i(?:'d| would) be happy to (?:proceed|have you prepare it)|could you (?:please )?(?:prepare|create|include)(?: it)?|happy to (?:proceed|include|have you))[.!?]?$/i,
-];
-const negativeConsentPattern = /^(?:no\b|nope\b|not now\b|rather not\b|i(?:'d| would) rather not\b|no thanks\b|no thank you\b|i prefer not\b|i do not want\b|i don't want\b|i don't think so\b|not comfortable with that\b|without contact\b|please do not include\b|don't include\b|do not include\b|i decline\b)/i;
-const withdrawalPattern = /\b(?:withdraw|revoke|cancel)\b.{0,40}\b(?:consent|permission|my details|my data)\b|\b(?:forget|delete|erase|clear|remove)\b.{0,40}\b(?:my|the)\s+(?:personal|contact|phone|email|name|enquiry|summary|chat|conversation|details|data)\b|\b(?:stop storing|stop using|stop sharing)\b.{0,40}\b(?:my|the)\b|\bchanged my mind\b.{0,40}\b(?:consent|permission|sharing|details|contact)\b|\b(?:forget everything|delete everything i've shared|erase everything i've shared)\b|\b(?:clear|reset|forget|start over)\b.{0,30}\b(?:this|the|my|our)\s+(?:chat|conversation|history|enquiry)\b|\breset (?:this |the |my )?(?:chat|conversation|history)\b/i;
+const directQuestionPattern = /\b(how much|price|pricing|cost|deposit|how long|turnaround|website packages?|care plan|monthly fee|package options)\b/i;
+const handoverRequestPattern = /\b(?:prepare|create|make) (?:a )?(?:summary|brief)|(?:summary|brief) now|request a quote|speak with (?:a )?(?:human|consultant)|talk to (?:a )?(?:human|consultant)|that's all|done answering\b/i;
+const ambiguousNoPattern = /^\s*n0[.!?]?\s*$/i;
+const urgentSignalPattern = /\b(server(?: is)? down|network(?: is)? down|internet outage|can't log in|cannot log in|ransomware|active breach|suspected intrusion|active (?:security )?incident|suspected (?:security )?incident|systems? (?:are )?down|data loss)\b/i;
+const urgentPromptPattern = /which systems are affected|is a security incident happening right now|which systems appear affected/i;
+const onlineSalesIntentPattern = /\b(?:sell|selling|sales|purchase|purchas(?:e|ing)|e[- ]?commerce|online store|online shop)\b/i;
+
+function hasUrgentSignal(value) {
+    const withoutNegatedIncidents = value.replace(
+        /\b(?:no|not|never|without)\s+(?:any\s+)?(?:active|suspected)\s+(?:security\s+)?incidents?\b/gi,
+        '',
+    );
+    return urgentSignalPattern.test(withoutNegatedIncidents);
+}
 
 function isPlaceholderCredential(value) {
     return placeholderCredentialValues.test(value);
@@ -65,121 +100,6 @@ function containsPersonalContactInfo(value) {
     });
 }
 
-function redactPersonalContactInfo(value) {
-    emailPattern.lastIndex = 0;
-    const withoutEmail = value.replace(emailPattern, '[contact details withheld]');
-    return withoutEmail.replace(phonePattern, (match, candidate) => {
-        const digitCount = candidate.replace(/\D/g, '').length;
-        return digitCount >= 9 && digitCount <= 15
-            ? match.replace(candidate, '[contact details withheld]')
-            : match;
-    });
-}
-
-function historyDigest(messages) {
-    return createHash('sha256').update(JSON.stringify(messages.slice(-23))).digest('base64url');
-}
-
-function createConversationToken(state, history) {
-    const claims = { ...state, historyDigest: historyDigest(history) };
-    const encoded = Buffer.from(JSON.stringify(claims)).toString('base64url');
-    const signature = createHmac('sha256', localSigningSecret).update(encoded).digest('base64url');
-    return `${encoded}.${signature}`;
-}
-
-function verifyConversationToken(token, historyPrefix) {
-    if (typeof token !== 'string' || token.length > 2048) {
-        return null;
-    }
-    const parts = token.split('.');
-    if (parts.length !== 2 || !parts[0] || !parts[1]) {
-        return null;
-    }
-    const expected = createHmac('sha256', localSigningSecret).update(parts[0]).digest();
-    const supplied = Buffer.from(parts[1], 'base64url');
-    if (expected.length !== supplied.length || !timingSafeEqual(expected, supplied)) {
-        return null;
-    }
-    try {
-        const claims = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8'));
-        if (claims.version !== 1 || claims.historyDigest !== historyDigest(historyPrefix)) {
-            return null;
-        }
-        delete claims.historyDigest;
-        return claims;
-    } catch {
-        return null;
-    }
-}
-
-function createInitialConversationState() {
-    return {
-        version: 1,
-        conversationId: 'local-mock',
-        summaryConsent: false,
-        contactConsent: false,
-        pendingConsent: null,
-        leadBriefCreated: false,
-        contactStart: null,
-    };
-}
-
-function hasValidInitialHistory(messages) {
-    return messages.length === 1 && messages[0].role === 'user' ||
-        messages.length === 2 &&
-        messages[0].role === 'assistant' &&
-        messages[0].content === greeting &&
-        messages[1].role === 'user';
-}
-
-function classifyConsentReply(value) {
-    const normalized = value.trim().replace(/\s+/g, ' ');
-    if (negativeConsentPattern.test(normalized)) {
-        return false;
-    }
-    return affirmativeConsentPatterns.some(pattern => pattern.test(normalized)) ? true : null;
-}
-
-const discoveryFlows = {
-    'Website development': [
-        'What type of business do you run?',
-        'What should the website help your business achieve?',
-        'How many pages do you expect it to need?',
-        'What functionality would be useful, such as a contact form or product catalogue?',
-        'Do you already have a domain name?',
-    ],
-    'Managed IT support': [
-        'What type of business is it?',
-        'How many employees need IT support?',
-        'How many computers, phones and other work devices do they use?',
-        'What does your current IT environment look like?',
-        'What technical challenge is affecting the team most?',
-    ],
-    Cybersecurity: [
-        'What type of business are you protecting?',
-        'What security concern is most important to address?',
-        'What endpoint or email protections are already in place?',
-        'How are important business files currently backed up?',
-        'Would staff security-awareness guidance be useful?',
-    ],
-    'Backup and recovery': [
-        'What type of business is this for?',
-        'What business data would be most important to recover?',
-        'How are those files backed up today, if at all?',
-        'What recovery time or restoration requirements do you have?',
-    ],
-    'Technology consulting': [
-        'What type of business or project is this for?',
-        'What technology environment are you working with?',
-        'What outcome are you hoping to achieve?',
-    ],
-    'General enquiry': [
-        'What type of business do you run?',
-        'What business or technology challenge would you like help with?',
-    ],
-};
-
-const serviceOptions = Object.keys(discoveryFlows);
 const mimeTypes = {
     '.css': 'text/css; charset=utf-8',
     '.html': 'text/html; charset=utf-8',
@@ -220,106 +140,266 @@ function isValidChatRequest(payload) {
             typeof payload.conversationToken === 'string' && payload.conversationToken.length <= 2048);
 }
 
-function findService(userMessages) {
-    for (const message of userMessages) {
-        const option = serviceOptions.find(service => message.trim().toLowerCase() === service.toLowerCase());
-        if (option) {
-            return { service: option, selectedAt: userMessages.indexOf(message) };
-        }
-    }
-
-    const text = userMessages.join(' ').toLowerCase();
-    if (/\b(ransomware|active breach|suspected intrusion|phishing|malware|compromised account)\b/.test(text)) {
-        return { service: 'Cybersecurity', selectedAt: -1 };
-    }
-    if (/\b(website|web development|online catalogue|web site)\b/.test(text)) {
-        return { service: 'Website development', selectedAt: -1 };
-    }
-    if (/\b(backup|restore|recovery|business continuity)\b/.test(text)) {
-        return { service: 'Backup and recovery', selectedAt: -1 };
-    }
-    if (/\b(cybersecurity|cyber security|phishing|endpoint protection|security awareness)\b/.test(text)) {
-        return { service: 'Cybersecurity', selectedAt: -1 };
-    }
-    if (/\b(managed it|it support|network troubleshooting|computer support|server(?: is)? down|network(?: is)? down|internet outage|can't log in|cannot log in|unable to work)\b/.test(text)) {
-        return { service: 'Managed IT support', selectedAt: -1 };
-    }
-    if (/\b(technology consulting|linux|ubuntu|nginx|infrastructure)\b/.test(text)) {
-        return { service: 'Technology consulting', selectedAt: -1 };
-    }
-    return { service: 'General enquiry', selectedAt: -1 };
-}
-
-function getDiscoveryAnswers(userMessages, service, selectedAt, messages = []) {
-    const urgentSignalPattern = /\b(server(?: is)? down|network(?: is)? down|internet outage|can't log in|cannot log in|ransomware|active breach|suspected intrusion|systems? (?:are )?down)\b/i;
-    const urgentPromptPattern = /Which systems are affected|Is a security incident happening right now/i;
-    const ignoredUserIndexes = new Set();
-    const urgentPromptIndexes = messages
-        .map((message, index) => message.role === 'assistant' && urgentPromptPattern.test(message.content) ? index : -1)
-        .filter(index => index >= 0);
-
-    if (urgentPromptIndexes.length > 0) {
-        userMessages.forEach((message, index) => {
-            if (index !== selectedAt && urgentSignalPattern.test(message)) {
-                ignoredUserIndexes.add(index);
-            }
-        });
-        for (const promptIndex of urgentPromptIndexes) {
-            const answerIndex = messages.findIndex((message, index) => index > promptIndex && message.role === 'user');
-            if (answerIndex >= 0) {
-                ignoredUserIndexes.add(messages.slice(0, answerIndex + 1).filter(message => message.role === 'user').length - 1);
-            }
-        }
-    }
-
-    const retainedIndexes = userMessages
-        .map((_message, index) => index)
-        .filter(index => !ignoredUserIndexes.has(index));
-    const retainedSelectedAt = selectedAt >= 0
-        ? retainedIndexes.indexOf(selectedAt)
-        : -1;
-    const start = retainedSelectedAt >= 0 ? retainedSelectedAt + 1 : 0;
-    return retainedIndexes
-        .slice(start, start + discoveryFlows[service].length)
-        .map(index => userMessages[index]);
-}
-
-function makeLeadBrief(service, answers, contactValues = []) {
-    const requirementLabels = {
-        'Website development': ['Website objective:', 'Pages:', 'Functionality:', 'Domain:'],
-        'Managed IT support': ['Employees:', 'Devices:', 'Current IT environment:', 'Main technical challenge:'],
-        Cybersecurity: ['Main security concern:', 'Existing protections:', 'Backup arrangements:', 'Security awareness:'],
-        'Backup and recovery': ['Important business data:', 'Current backup arrangements:', 'Recovery requirements:'],
-        'Technology consulting': ['Technology environment:', 'Desired outcome:'],
-        'General enquiry': ['Business or technology challenge:'],
+function findService(messages, discoveryState) {
+    return {
+        service: resolveEnquiryService(messages, discoveryState?.requestedService),
     };
-    const requirements = answers.slice(1).map((answer, index) =>
-        `${requirementLabels[service][index] ?? 'Additional requirement:'} ${answer}`);
-    if (requirements.length === 0) {
-        requirements.push('The client would like to discuss requirements with a consultant.');
-    }
+}
 
+function discoverySafeMessages(messages) {
+    return messages.map(message => ({
+        ...message,
+        content: message.role === 'user'
+            ? redactPersonalContactInfo(message.content)
+            : message.content,
+    }));
+}
+
+function getDiscoveryAnswers(service, messages, discoveryState) {
+    const flow = discoveryFlows[service];
+    return analyzeConversation(discoverySafeMessages(messages), flow, discoveryState).answersByQuestion;
+}
+
+function getNextQuestionIndex(answers, flow) {
+    const nextQuestion = selectDiscoveryQuestion(flow, answers);
+    return nextQuestion ? flow.indexOf(nextQuestion) : -1;
+}
+
+function getOnlineSalesAnswer(messages, discoveryState) {
+    return analyzeConversation(discoverySafeMessages(messages), [], discoveryState).facts.salesModel ?? '';
+}
+
+function isOnlineSalesModelKnown(text) {
+    return /\b(?:catalog(?:ue|s)?|quote requests?|quotation requests?|direct online (?:purchas(?:e|ing)|orders?)|e[- ]?commerce|online bookings?|lead generation)\b/i.test(text);
+}
+
+function getIndustryRecommendations(industry, objective) {
+    return websiteRecommendations(industry, objective);
+}
+
+function getServiceAdviceRecommendation(service) {
+    return service === 'Managed IT support'
+        ? 'start by listing the affected devices and recurring support issues so a consultant can scope practical support'
+        : service === 'Cybersecurity'
+            ? 'review endpoint and email protections, update practices and staff guidance within an agreed defensive scope'
+            : service === 'Backup and recovery'
+                ? 'identify the critical data and recovery time the business needs; a consultant must assess backup and recovery options'
+                : 'map the current process and systems first so a consultant can assess a suitable approach without assuming automation or savings';
+}
+
+function isOptionalSkip(value) {
+    return typeof value === 'string' && isOptionalAnswer(value);
+}
+
+function getLeadReadiness(service, messages, discoveryState) {
+    const intelligence = analyzeConversation(discoverySafeMessages(messages), discoveryFlows[service], discoveryState);
+    return classifyLeadReadiness(messages, intelligence);
+}
+
+function getAdditionalServiceRequirements(service, answers, messages) {
+    const conversation = messages
+        .filter(message => message.role === 'user')
+        .map(message => message.content)
+        .join(' ')
+        .toLowerCase();
+    const recommendations = [];
+    if (service === 'Website development') {
+        if (/\b(?:no|do not have|don't have|need|without|looking for|require)\b.{0,30}\bdomain\b|\bdomain\b.{0,30}\b(?:not yet|not registered|need setup)\b/.test(conversation)) {
+            recommendations.push('Domain setup help is listed in the published website packages; provider renewal fees should be confirmed.');
+        }
+        if (/\b(?:maintenance|ongoing care|care plan|site updates)\b/.test(conversation)) {
+            recommendations.push('The published Growth package mentions a priority care option; confirm its scope and any pricing with a consultant.');
+        }
+    }
+    if (service === 'Managed IT support' &&
+        /\b(?:no|without|not|never)\b.{0,24}\b(?:backup|backups|security|cybersecurity|endpoint protection)\b/.test(conversation)) {
+        recommendations.push('Backup and recovery planning may be relevant to the stated protection gap; a consultant should assess the requirements.');
+    }
+    if (service === 'Managed IT support' &&
+        /\b(?:security concern|security issue|phishing|malware|suspicious email)\b/.test(conversation)) {
+        recommendations.push('Cybersecurity guidance may be relevant to the stated concern; confirm an agreed assessment scope with a consultant.');
+    }
+    if (service === 'Cybersecurity' &&
+        /\b(?:no|without|not|never)\b.{0,24}\b(?:backup|backups)\b/.test(conversation)) {
+        recommendations.push('Backup and recovery planning may be relevant to the stated data-protection gap; a consultant should assess the requirements.');
+    }
+    if (service === 'Backup and recovery' &&
+        /\b(?:continuity|business disruption|keep operating|continue operating)\b/.test(conversation)) {
+        recommendations.push('Business continuity planning is a published service area; detailed requirements need consultant assessment.');
+    }
+    if (service === 'Technology consulting' &&
+        /\b(?:manual|repetitive|repeats|re-enter|spreadsheet process|automation)\b/.test(conversation)) {
+        recommendations.push('A consultant can assess the stated process-improvement opportunity; no automation capability or savings are assumed.');
+    }
+    return recommendations;
+}
+
+function makeLeadBrief(service, answers, contactValues = [], messages = [], discoveryState) {
+    const safeMessages = discoverySafeMessages(messages);
+    const intelligence = analyzeConversation(safeMessages, discoveryFlows[service], discoveryState);
+    service = intelligence.requestedService ?? service;
+    const facts = intelligence.facts;
+    const fieldLabels = {
+        websiteStatus: 'Existing website',
+        salesModel: 'Online sales model',
+        features: 'Confirmed website features',
+        assets: 'Brand and content readiness',
+        domain: 'Domain requirement',
+        businessSize: 'Business size and computer count',
+        infrastructure: 'Operating systems, infrastructure and current support',
+        challenge: 'Current challenge',
+        supportPreference: 'Support preference and disruption',
+        securityConcern: 'Security concern and incident status',
+        protections: 'Endpoint and email protections',
+        securityPractices: 'Updates, access, policies and staff awareness',
+        backup: 'Current backup arrangements',
+        criticalData: 'Critical business data',
+        previousDataLoss: 'Previous data loss',
+        recoveryRequirements: 'Recovery and continuity requirements',
+        technologyRequirements: 'Software and technology requirements',
+        processImprovement: 'Process improvement opportunity',
+        integration: 'Integration requirements',
+    };
+    const requirements = Object.entries(fieldLabels)
+        .flatMap(([field, label]) => {
+            const value = facts[field];
+            if (field === 'websiteStatus' &&
+                /\b(?:outdated|replac|updat|chang)\w*\b/i.test(value ?? '')) {
+                return [];
+            }
+            return value ? [`${label}: ${value}`] : [];
+        });
+    requirements.push(
+        ...recommendationLabelsFor(discoveryState?.acceptedRecommendationIds ?? [])
+            .map(label => `Customer-confirmed feature: ${label}`),
+    );
+    if (service === 'Website development' &&
+        /\b(?:business email|branded email)\b/i.test(facts.domain ?? '')) {
+        requirements.push('Business email: The customer expressed interest in branded business email; confirm scope.');
+    }
+    if (service === 'Website development' &&
+        /\b(?:maintenance|ongoing care|care plan|site updates)\b/i.test(facts.domain ?? '')) {
+        requirements.push('Website maintenance: The customer expressed interest; confirm available scope and pricing.');
+    }
     const details = {
-        businessType: answers[0] || 'Not provided',
         requestedService: service,
-        requirements,
+        leadReadiness: getLeadReadiness(service, messages, discoveryState),
         recommendedNextSteps: 'A ReliaServe consultant should confirm scope and suitable next steps.',
     };
+    if (requirements.length > 0) {
+        details.requirements = requirements;
+    }
+    if (facts.industry) {
+        details.businessType = facts.industry;
+    }
+    if (facts.businessName) {
+        details.businessName = facts.businessName;
+    }
+    if (facts.objective) {
+        details.objectives = [facts.objective];
+    }
+    if (service === 'Website development' &&
+        facts.websiteStatus &&
+        /\b(?:existing|current|outdated|replac|updat|chang)\w*\b/i.test(facts.websiteStatus)) {
+        details.currentChallenges = [facts.websiteStatus];
+    }
+    if (service === 'Technology consulting' && facts.objective) {
+        details.currentChallenges = [facts.objective];
+    }
+    if (facts.timeline) {
+        details.targetTimeline = normalizeTimeline(facts.timeline);
+    }
+
+    const additionalServiceRecommendations = getAdditionalServiceRequirements(service, answers, messages);
+    if (additionalServiceRecommendations.length > 0) {
+        details.additionalServiceRecommendations = additionalServiceRecommendations;
+    }
+
+    const adviceWasRequested = safeMessages.some(message =>
+        message.role === 'user' && isAdviceRequest(message.content));
+    const acceptedRecommendationIds = new Set(discoveryState?.acceptedRecommendationIds ?? []);
+    const unacceptedRecommendations = recommendationLabelsFor(
+        (discoveryState?.recommendedRecommendationIds ?? [])
+            .filter(id => !acceptedRecommendationIds.has(id)),
+    );
+    if (unacceptedRecommendations.length > 0) {
+        details.recommendedFeatures = unacceptedRecommendations;
+    } else if (service === 'Website development' && adviceWasRequested && facts.industry) {
+        details.recommendedFeatures = getIndustryRecommendations(facts.industry, facts.objective ?? '');
+    } else if (adviceWasRequested) {
+        details.assumptionsAndRecommendations = [
+            `Consultant guidance for ${service.toLowerCase()}: ${getServiceAdviceRecommendation(service)}.`,
+        ];
+    }
+
+    const skippedQuestions = discoveryFlows[service]
+        .filter((_question, index) => isOptionalSkip(answers[index]))
+        .slice(0, 8);
+    if (service === 'Website development' &&
+        /\bbudget.{0,40}(?:prefer not|rather not|not sure|skip)|(?:prefer not|rather not|not sure|skip).{0,40}\bbudget\b/i.test(safeMessages.map(message => message.content).join(' '))) {
+        skippedQuestions.push('Optional project budget range (declined; no response required).');
+    }
+    if (skippedQuestions.length > 0) {
+        details.outstandingQuestions = skippedQuestions;
+    }
+
+    const websiteScope = `${facts.objective ?? ''} ${facts.features ?? ''} ${getOnlineSalesAnswer(messages, discoveryState)}`;
+    if (service === 'Website development' && facts.objective &&
+        (facts.features || facts.salesModel)) {
+        const pageCount = facts.features?.match(/\b(one|1|single|two|2|three|3|four|4|five|5|six|6|seven|7|eight|8)\b/i)?.[0]?.toLowerCase();
+        const directEcommerce = /\b(?:direct online (?:purchas(?:e|ing)|orders?)|e[- ]?commerce|online checkout)\b/i.test(websiteScope);
+        const functionalityKnown = /\b(?:form|gallery|catalog(?:ue)?|contact|whatsapp|booking|checkout|lead capture)\b/i.test(websiteScope);
+        if (directEcommerce) {
+            details.assumptionsAndRecommendations = [
+                'Direct online purchasing needs consultant scoping; the published website packages do not specify e-commerce pricing or functionality.',
+            ];
+            details.outstandingQuestions = [
+                ...(details.outstandingQuestions ?? []),
+                'Confirm direct online purchasing scope and pricing with a consultant.',
+            ].slice(0, 8);
+        } else if (pageCount && functionalityKnown && /^(one|1|single)$/.test(pageCount)) {
+            details.recommendedPackage = 'Starter One-Page Site — R1,500';
+            details.recommendedPackageReason = 'A one-page scope with a stated objective is the closest fit; confirm required features before quotation.';
+        } else if (pageCount && functionalityKnown && /^(two|2|three|3|four|4|five|5)$/.test(pageCount)) {
+            details.recommendedPackage = 'Standard Business Site — R2,500';
+            details.recommendedPackageReason = 'The stated page count is within the published five-page limit; confirm any custom features before quotation.';
+        } else if (pageCount && functionalityKnown && /^(six|6|seven|7|eight|8)$/.test(pageCount)) {
+            details.recommendedPackage = 'Growth & AI-Ready Site — R4,200';
+            details.recommendedPackageReason = 'The stated page count is within the published eight-page limit; confirm functionality and the priority-care scope before quotation.';
+        } else {
+            details.assumptionsAndRecommendations = [
+                'A package choice is conditional on confirming page count and the main customer journey; no package is selected yet.',
+            ];
+            details.outstandingQuestions = [
+                ...(details.outstandingQuestions ?? []),
+                ...(!pageCount ? ['Confirm the required page count.'] : []),
+                ...(!functionalityKnown ? ['Confirm the main customer journey and required functionality.'] : []),
+            ].slice(0, 8);
+        }
+    }
+    if (service === 'Website development' && !details.recommendedPackage) {
+        const preliminaryPackage = getPreliminaryWebsitePackage(intelligence);
+        if (preliminaryPackage) {
+            details.recommendedPackage = preliminaryPackage.packageName;
+            details.recommendedPackageReason = preliminaryPackage.reason;
+            details.outstandingQuestions = [
+                ...(details.outstandingQuestions ?? []),
+                ...preliminaryPackage.outstandingQuestions,
+            ].slice(0, 8);
+        }
+    }
+
     if (contactValues[0]) {
         details.clientName = contactValues[0];
     }
     if (contactValues[1]) {
-        details.businessName = contactValues[1];
-    }
-    if (contactValues[2]) {
-        details.contactInfo = contactValues[2];
+        details.contactInfo = contactValues[1];
     }
 
-    const generalFields = [
-        details.businessType,
-        ...details.requirements,
-        details.recommendedNextSteps,
-    ];
+    const generalFields = Object.entries(details)
+        .filter(([field]) => field !== 'clientName' && field !== 'contactInfo')
+        .flatMap(([, value]) =>
+            typeof value === 'string' ? [value] : Array.isArray(value) ? value : []);
     if (generalFields.some(value => containsSensitiveCredential(value) || containsPersonalContactInfo(value)) ||
         containsSensitiveCredential(JSON.stringify(details))) {
         throw new Error('Generated mock summary failed privacy validation.');
@@ -327,13 +407,37 @@ function makeLeadBrief(service, answers, contactValues = []) {
 
     const summary = [
         'ReliaServe client enquiry',
-        `Business type: ${details.businessType}`,
-        `Requested service: ${details.requestedService}`,
-        'Requirements:',
-        ...details.requirements.map(requirement => `- ${requirement}`),
-        `Recommended next steps: ${details.recommendedNextSteps}`,
+        `Lead readiness (consultant): ${details.leadReadiness}`,
+        'Confirmed customer information:',
+        ...(details.businessType ? [`- Industry/business type: ${details.businessType}`] : []),
+        ...(details.businessName ? [`- Business name: ${details.businessName}`] : []),
+        `- Requested service: ${details.requestedService}`,
+        ...(details.objectives ? ['Customer-stated objectives:', ...details.objectives.map(value => `- ${value}`)] : []),
+        ...(details.currentChallenges ? ['Customer-stated challenges:', ...details.currentChallenges.map(value => `- ${value}`)] : []),
+        ...(details.requirements?.length ? ['Confirmed requirements:', ...details.requirements.map(value => `- ${value}`)] : []),
+        ...(details.targetTimeline ? [`Target timeline: ${details.targetTimeline}`] : []),
+        ...(details.recommendedPackage ? [`Recommended website package and published price: ${details.recommendedPackage}`] : []),
+        ...(details.recommendedPackage
+            ? ['Payment terms: 50% deposit to begin work; remaining balance before launch.']
+            : []),
+        ...(details.recommendedPackageReason ? [`Package fit: ${details.recommendedPackageReason}`] : []),
+        ...(details.recommendedFeatures?.length
+            ? ['Recommended website features (not confirmed requirements):', ...details.recommendedFeatures.map(value => `- ${value}`)]
+            : []),
+        ...(details.additionalServiceRequirements?.length
+            ? ['Customer-stated additional service requirements:', ...details.additionalServiceRequirements.map(value => `- ${value}`)]
+            : []),
+        ...(details.additionalServiceRecommendations?.length
+            ? ['Additional service recommendations (not confirmed requirements):', ...details.additionalServiceRecommendations.map(value => `- ${value}`)]
+            : []),
+        ...(details.outstandingQuestions
+            ? ['Outstanding questions (confirm with customer):', ...details.outstandingQuestions.map(value => `- ${value}`)]
+            : []),
+        ...(details.assumptionsAndRecommendations
+            ? ['Assumptions/recommendations (not customer-confirmed):', ...details.assumptionsAndRecommendations.map(value => `- ${value}`)]
+            : []),
+        `Consultant next steps: ${details.recommendedNextSteps}`,
         ...(details.clientName ? [`Name: ${details.clientName}`] : []),
-        ...(details.businessName ? [`Business name: ${details.businessName}`] : []),
         ...(details.contactInfo ? [`Preferred contact: ${details.contactInfo}`] : []),
     ].join('\n');
 
@@ -344,9 +448,26 @@ function makeLeadBrief(service, answers, contactValues = []) {
     };
 }
 
+function getDirectAnswer(message) {
+    if (!directQuestionPattern.test(message)) {
+        return null;
+    }
+    if (/\b(price|pricing|cost|deposit|packages?)\b/i.test(message)) {
+        return 'The published website packages are Starter One-Page Site at R1,500, Standard Business Site at R2,500, and Growth & AI-Ready Site at R4,200. A 50% deposit starts work, with the balance due before launch. Domain renewals and third-party hosting are separate provider costs; other service prices need consultant confirmation.';
+    }
+    if (/\b(how long|turnaround)\b/i.test(message)) {
+        return 'The published website FAQ says a Starter site often takes 5 to 7 working days and larger sites usually take 1 to 3 weeks, depending on content, feedback and agreed scope.';
+    }
+    if (/\b(care plan|monthly fee)\b/i.test(message)) {
+        return 'The Growth package lists a priority care option, but no care-plan price is published. A consultant can confirm available scope and pricing.';
+    }
+    return null;
+}
+
 function makeMockReply(messages, state) {
     const latestMessage = messages[messages.length - 1].content;
-    if (withdrawalPattern.test(latestMessage)) {
+    if (isConsentWithdrawal(latestMessage)) {
+        Object.assign(state, advanceConsentState(state, latestMessage).state);
         return {
             text: 'Understood. I cleared the previous enquiry and contact details from this chat. No WhatsApp message was sent.',
             clearConversation: true,
@@ -355,6 +476,14 @@ function makeMockReply(messages, state) {
 
     if (state.leadBriefCreated) {
         return { text: 'An enquiry summary has already been prepared in this conversation. Use the WhatsApp button to review and send it.' };
+    }
+
+    const directAnswer = getDirectAnswer(latestMessage);
+    if (directAnswer) {
+        return {
+            text: directAnswer,
+            ...(state.pendingConsent ? { consentPrompt: state.pendingConsent } : {}),
+        };
     }
 
     if (state.pendingConsent) {
@@ -385,64 +514,60 @@ function makeMockReply(messages, state) {
         state.pendingConsent = null;
         if (!decision) {
             state.contactConsent = false;
-            const userMessages = messages.filter(message => message.role === 'user').map(message => message.content);
-            const { service, selectedAt } = findService(userMessages);
-            const answers = getDiscoveryAnswers(userMessages, service, selectedAt, messages);
+            const { service } = findService(messages, state.discovery);
+            const answers = getDiscoveryAnswers(service, messages, state.discovery);
             state.leadBriefCreated = true;
             return {
                 text: 'Your summary is ready to review. It does not include contact details.',
-                leadBrief: makeLeadBrief(service, answers),
+                leadBrief: makeLeadBrief(service, answers, [], messages, state.discovery),
             };
         }
 
         state.contactConsent = true;
-        state.contactStart = messages.length;
-        return { text: 'What name should I use to prepare the summary?' };
+        return { text: 'Optional: what name would you like included?' };
     }
 
     if (state.summaryConsent && state.contactConsent) {
-        const contactValues = messages.slice(state.contactStart)
+        const contactPromptIndex = messages.findLastIndex(message =>
+            message.role === 'assistant' && message.content.includes('Optional: what name would you like included?'));
+        const contactValues = (contactPromptIndex >= 0 ? messages.slice(contactPromptIndex + 1) : [])
             .filter(message => message.role === 'user')
             .map(message => message.content);
         if (contactValues.length === 0) {
-            return { text: 'What name should I use?' };
+            return { text: 'Optional: what name would you like included?' };
         }
-        if (contactValues.length === 1) {
-            return { text: 'What business name should I include?' };
-        }
-        if (contactValues.length === 2) {
-            return { text: 'What is your preferred contact method, such as a phone number or email address?' };
+        if (contactValues.length === 1 && !isOptionalSkip(contactValues[0])) {
+            return { text: 'Optional: what is your preferred contact method, such as a phone number or email address?' };
         }
 
-        const userMessages = messages.filter(message => message.role === 'user').map(message => message.content);
-        const { service, selectedAt } = findService(userMessages);
-        const answers = getDiscoveryAnswers(userMessages, service, selectedAt, messages);
+        const { service } = findService(messages, state.discovery);
+        const answers = getDiscoveryAnswers(service, messages, state.discovery);
+        const providedContactValues = contactValues.filter(value => !isOptionalSkip(value));
         state.leadBriefCreated = true;
         return {
-            text: 'Your summary is ready to review. Check it before choosing whether to send it on WhatsApp.',
-            leadBrief: makeLeadBrief(service, answers, contactValues),
+            text: 'Your summary is ready to review with only the contact details you chose to provide.',
+            leadBrief: makeLeadBrief(service, answers, providedContactValues, messages, state.discovery),
         };
     }
 
     if (state.summaryConsent) {
-        const userMessages = messages.filter(message => message.role === 'user').map(message => message.content);
-        const { service, selectedAt } = findService(userMessages);
-        const answers = getDiscoveryAnswers(userMessages, service, selectedAt, messages);
+        const { service } = findService(messages, state.discovery);
+        const answers = getDiscoveryAnswers(service, messages, state.discovery);
         state.leadBriefCreated = true;
         return {
             text: 'Your summary is ready to review. It does not include contact details.',
-            leadBrief: makeLeadBrief(service, answers),
+            leadBrief: makeLeadBrief(service, answers, [], messages, state.discovery),
         };
     }
 
     const userMessages = messages.filter(message => message.role === 'user').map(message => message.content);
-    const { service, selectedAt } = findService(userMessages);
-    const answers = getDiscoveryAnswers(userMessages, service, selectedAt, messages);
+    const { service } = findService(messages, state.discovery);
+    const answers = getDiscoveryAnswers(service, messages, state.discovery);
     const flow = discoveryFlows[service];
     const joinedMessages = userMessages.join(' ').toLowerCase();
     const priorAssistantMessages = messages.filter(message => message.role === 'assistant').map(message => message.content);
-    if (/\b(server(?: is)? down|network(?: is)? down|internet outage|can't log in|cannot log in|ransomware|active breach|suspected intrusion|systems? (?:are )?down)\b/.test(joinedMessages) &&
-        !priorAssistantMessages.some(message => message.includes('Which systems are affected'))) {
+    if (hasUrgentSignal(joinedMessages) &&
+        !priorAssistantMessages.some(message => urgentPromptPattern.test(message))) {
         return {
             text: service === 'Cybersecurity'
                 ? 'Is a security incident happening right now, and which systems appear affected?'
@@ -450,17 +575,45 @@ function makeMockReply(messages, state) {
         };
     }
 
-    if (answers.length < flow.length) {
-        const nextQuestion = flow[answers.length];
-        if (service === 'Website development' && answers.length === 1) {
-            return { text: `Thanks for sharing that your business is in ${answers[0]}. ${nextQuestion}` };
+    const userRequestedHandover = handoverRequestPattern.test(latestMessage);
+    const intelligenceReply = createDeterministicIntelligenceReply(
+        discoverySafeMessages(messages),
+        flow,
+        state.discovery,
+    );
+    if (intelligenceReply && !userRequestedHandover) {
+        return { text: intelligenceReply };
+    }
+    if (ambiguousNoPattern.test(latestMessage)) {
+        const nextQuestionIndex = getNextQuestionIndex(answers, flow);
+        const question = flow[nextQuestionIndex];
+        return {
+            text: question
+                ? `I may have read "N0" as a typo. Please answer the question again: "${question}"`
+                : 'I may have read "N0" as a typo. Please clarify what you meant.',
+        };
+    }
+    const knownOnlineSalesIntent = service === 'Website development' &&
+        onlineSalesIntentPattern.test(`${answers.join(' ')} ${getOnlineSalesAnswer(messages, state.discovery)}`);
+    const onlineSalesQuestionAsked = priorAssistantMessages.some(message =>
+        message.includes(onlineSalesQuestion));
+    if (knownOnlineSalesIntent && !userRequestedHandover && !onlineSalesQuestionAsked &&
+        !isOnlineSalesModelKnown(`${answers.join(' ')} ${getOnlineSalesAnswer(messages, state.discovery)}`) && answers[0] && answers[1]) {
+        return { text: onlineSalesQuestion };
+    }
+    const nextQuestionIndex = getNextQuestionIndex(answers, flow);
+    if (nextQuestionIndex >= 0 && !userRequestedHandover) {
+        const nextQuestion = flow[nextQuestionIndex];
+        if (service === 'Website development' && nextQuestionIndex === 1) {
+            const industry = answers[0] && !isOptionalSkip(answers[0]) ? `Thanks for sharing that your business is in ${answers[0]}. ` : '';
+            return { text: `${industry}${nextQuestion}` };
         }
         return { text: nextQuestion };
     }
 
     state.pendingConsent = 'summary';
     return {
-        text: `Thanks, I understand the ${service.toLowerCase()} requirements for your ${answers[0]}. A consultant should confirm the scope before recommending a solution. ${summaryPermissionPrompt} I will not request contact details unless you approve.`,
+        text: `Thanks, I have captured the information you chose to share about ${service.toLowerCase()}. Any unknown or skipped details can be confirmed later. A consultant should confirm scope before recommending a solution. ${summaryPermissionPrompt} I will not request contact details unless you approve.`,
         consentPrompt: 'summary',
     };
 }
@@ -577,9 +730,13 @@ async function handleChatRequest(request, response, unavailable) {
         return;
     }
     let state = payload.conversationToken
-        ? verifyConversationToken(payload.conversationToken, payload.messages.slice(0, -1))
+        ? verifySecureConversationToken(
+            payload.conversationToken,
+            payload.messages.slice(0, -1),
+            localSigningSecret,
+        )
         : hasValidInitialHistory(payload.messages)
-            ? createInitialConversationState()
+            ? createSecureInitialConversationState()
             : null;
     if (!state) {
         sendJson(response, 409, { error: 'This conversation could not be verified. Start a new conversation and try again.' });
@@ -600,6 +757,10 @@ async function handleChatRequest(request, response, unavailable) {
             ? index === lastIndex ? acceptedUserMessage : redactPersonalContactInfo(message.content)
             : message.content,
     }));
+    state.discovery = updateDiscoveryState(
+        state.discovery ?? createEmptyDiscoveryState(),
+        discoverySafeMessages(messages),
+    );
     const result = makeMockReply(messages, state);
     if (result.clearConversation) {
         sendJson(response, 200, result);
@@ -611,7 +772,12 @@ async function handleChatRequest(request, response, unavailable) {
         { role: 'user', content: acceptedUserMessage },
         { role: 'assistant', content: responseText },
     ].slice(-24);
-    const conversationToken = createConversationToken(state, committedHistory);
+    state.discovery = recordPresentedRecommendations(state.discovery, responseText);
+    const conversationToken = signConversationToken(
+        state,
+        committedHistory,
+        localSigningSecret,
+    );
     sendJson(response, 200, {
         ...result,
         acceptedUserMessage,
