@@ -9,6 +9,8 @@ import {
     createEmptyDiscoveryState,
     discoveryFlows,
     getPreliminaryWebsitePackage,
+    confirmationQuestionForField,
+    isDiscoveryFieldRelevantToService,
     isAdviceRequest,
     isOptionalAnswer,
     normalizeTimeline,
@@ -262,6 +264,9 @@ function makeLeadBrief(service, answers, contactValues = [], messages = [], disc
     };
     const requirements = Object.entries(fieldLabels)
         .flatMap(([field, label]) => {
+            if (!isDiscoveryFieldRelevantToService(field, service)) {
+                return [];
+            }
             const value = facts[field];
             if (field === 'websiteStatus' &&
                 /\b(?:outdated|replac|updat|chang)\w*\b/i.test(value ?? '')) {
@@ -270,8 +275,10 @@ function makeLeadBrief(service, answers, contactValues = [], messages = [], disc
             return value ? [`${label}: ${value}`] : [];
         });
     requirements.push(
-        ...recommendationLabelsFor(discoveryState?.acceptedRecommendationIds ?? [])
-            .map(label => `Customer-confirmed feature: ${label}`),
+        ...(service === 'Website development'
+            ? recommendationLabelsFor(discoveryState?.acceptedRecommendationIds ?? [])
+                .map(label => `Customer-confirmed feature: ${label}`)
+            : []),
     );
     if (service === 'Website development' &&
         /\b(?:business email|branded email)\b/i.test(facts.domain ?? '')) {
@@ -387,6 +394,12 @@ function makeLeadBrief(service, answers, contactValues = [], messages = [], disc
                 ...preliminaryPackage.outstandingQuestions,
             ].slice(0, 8);
         }
+    }
+    if (discoveryState?.omittedFields.length) {
+        details.outstandingQuestions = [
+            ...(details.outstandingQuestions ?? []),
+            ...discoveryState.omittedFields.map(confirmationQuestionForField),
+        ].slice(0, 8);
     }
 
     if (contactValues[0]) {

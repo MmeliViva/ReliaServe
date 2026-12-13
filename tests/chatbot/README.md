@@ -51,7 +51,7 @@ Also verify these UI scenarios in the local page:
 10. Withdraw consent and confirm the conversation and enquiry summary are cleared. No WhatsApp message should be sent automatically.
 11. Test at a narrow mobile viewport and with keyboard navigation; quick options, consent buttons, **New conversation**, close and send controls should remain reachable.
 
-The existing signed conversation boundary remains 24 messages. Tests verify the cap and exercise a longer discovery/handover within it. If a conversation grows beyond that window, early answers may no longer be present in the history sent to the assistant; the summary must omit unavailable details rather than invent or persist a second copy. No history compaction or storage was added.
+The raw conversation history remains capped at 24 messages. A small, schema-validated discovery snapshot (selected service, bounded business facts, and recommendation IDs) is carried in the existing signed conversation token so verified facts survive when older transcript turns roll out. It is not stored in a database or CRM, and reset or consent withdrawal clears it. The token is HMAC-signed for integrity, not encrypted; its bounded business facts are readable in browser storage and travel with requests until the existing two-hour expiry. It excludes contact details and credentials. Tests cover token expiry, tampering, size limits, and summaries after transcript rollover.
 
 ## Live integration
 

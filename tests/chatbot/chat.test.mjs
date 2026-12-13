@@ -135,6 +135,21 @@ test('local mock validates methods, credentials, history and private-file access
     assert.equal(privateFile.status, 404);
 });
 
+test('local mock rejects discovery-state tampering inside the signed token', async () => {
+    const conversation = createConversation();
+    await conversation.send('Website development');
+    const snapshot = conversation.snapshot();
+    const [encodedClaims, signature] = snapshot.conversationToken.split('.');
+    const claims = JSON.parse(Buffer.from(encodedClaims, 'base64url').toString('utf8'));
+    claims.discovery.requestedService = 'General enquiry';
+    const alteredClaims = Buffer.from(JSON.stringify(claims)).toString('base64url');
+    const result = await postChat(
+        [...snapshot.messages, { role: 'user', content: 'Aluminium window manufacturing' }],
+        { conversationToken: `${alteredClaims}.${signature}` },
+    );
+    assert.equal(result.response.status, 409);
+});
+
 test('the mock provides deterministic discovery flows for each service', async () => {
     const scenarios = [
         ['Website development', 'What industry is your business in? You can include its name if you wish.'],
@@ -451,7 +466,7 @@ test('ambiguous short answers are clarified and relative timelines are normalize
     assert.equal(brief.payload.leadBrief.details.targetTimeline, 'Approximately one month');
 });
 
-test('extended discovery stays within the signed 24-message window and does not fabricate expired details', async () => {
+test('extended discovery retains signed facts beyond the raw 24-message window', async () => {
     const conversation = createConversation();
     await conversation.send('Website development');
     await conversation.send('An aluminium windows manufacturer');
@@ -476,7 +491,9 @@ test('extended discovery stays within the signed 24-message window and does not 
     await conversation.send('Yes, please.');
     const brief = await conversation.send('No thanks.');
     assert.ok(brief.payload.leadBrief);
-    assert.equal(brief.payload.leadBrief.details.businessType, undefined);
+    assert.equal(brief.payload.leadBrief.details.requestedService, 'Website development');
+    assert.equal(brief.payload.leadBrief.details.businessType, 'An aluminium windows manufacturer');
+    assert.deepEqual(brief.payload.leadBrief.details.objectives, ['Generate local quote enquiries']);
     assert.ok(brief.payload.leadBrief.details.requirements
         .every(requirement => !requirement.includes('How much are the website packages?')));
 });

@@ -133,6 +133,8 @@ export const discoveryStateSchema = z.object({
         .refine(ids => new Set(ids).size === ids.length),
     acceptedRecommendationIds: z.array(z.enum(recommendationIds)).max(8)
         .refine(ids => new Set(ids).size === ids.length),
+    omittedFields: z.array(z.enum(discoveryFields)).max(discoveryFields.length)
+        .refine(fields => new Set(fields).size === fields.length),
 }).strict()
     .refine(state => state.acceptedRecommendationIds.every(id =>
         recommendationIds.includes(id)));
@@ -146,6 +148,7 @@ export function createEmptyDiscoveryState(): ConversationDiscoveryState {
         offeredRecommendationIds: [],
         recommendedRecommendationIds: [],
         acceptedRecommendationIds: [],
+        omittedFields: [],
     };
 }
 
@@ -155,6 +158,56 @@ export function validateDiscoveryState(value: unknown): ConversationDiscoverySta
         throw new Error('Structured discovery state exceeds its size limit.');
     }
     return state;
+}
+
+const discoveryFactPriority: DiscoveryField[] = [
+    'industry',
+    'businessName',
+    'objective',
+    'salesModel',
+    'features',
+    'websiteStatus',
+    'timeline',
+    'assets',
+    'domain',
+    'businessSize',
+    'infrastructure',
+    'challenge',
+    'supportPreference',
+    'securityConcern',
+    'protections',
+    'securityPractices',
+    'backup',
+    'criticalData',
+    'backupFrequency',
+    'previousDataLoss',
+    'recoveryRequirements',
+    'technologyRequirements',
+    'processImprovement',
+    'integration',
+    'other',
+];
+
+function fitDiscoveryState(value: unknown): ConversationDiscoveryState {
+    const parsedState = discoveryStateSchema.parse(value);
+    const facts = { ...parsedState.facts };
+    const omittedFields = new Set(parsedState.omittedFields);
+    const boundedState = {
+        ...parsedState,
+        facts,
+        omittedFields: [...omittedFields],
+    };
+    for (const field of [...discoveryFactPriority].reverse()) {
+        if (Buffer.byteLength(JSON.stringify(boundedState), 'utf8') <= 1000) {
+            break;
+        }
+        if (facts[field]) {
+            delete facts[field];
+            omittedFields.add(field);
+            boundedState.omittedFields = [...omittedFields];
+        }
+    }
+    return validateDiscoveryState(boundedState);
 }
 
 export type AnswerStatus = 'confirmed' | 'advice' | 'ambiguous' | 'mismatch' | 'skip' | 'ignored';
@@ -216,7 +269,7 @@ export function recordPresentedRecommendations(
             ...offeredRecommendationIds,
         ]),
     ].slice(0, 8);
-    return validateDiscoveryState({
+    return fitDiscoveryState({
         ...state,
         offeredRecommendationIds,
         recommendedRecommendationIds,
@@ -414,7 +467,10 @@ function extractIndustryCorrection(value: string): string | undefined {
 }
 
 function extractBusinessName(value: string): string | undefined {
-    return value.match(/\b(?:business name is|trading as|company called)\s+([^.;]+)/i)?.[1]?.trim();
+    const businessName = value.match(/\b(?:business name is|trading as|company called)\s+([^.;]+)/i)?.[1]?.trim();
+    return businessName && !/\[contact details withheld\]/i.test(businessName)
+        ? businessName
+        : undefined;
 }
 
 function stripBusinessName(value: string): string {
@@ -494,13 +550,19 @@ export function analyzeConversation(
     discoveryState?: ConversationDiscoveryState,
 ): ConversationIntelligence {
     const retainedMessages = messages.slice(-24);
+    const requestedService = resolveEnquiryService(
+        retainedMessages,
+        discoveryState?.requestedService,
+    );
     const facts: Partial<Record<DiscoveryField, string>> = {
         ...(discoveryState?.facts ?? {}),
     };
     const answersByQuestion = Array(flow.length).fill('');
     const askedFields = new Set<DiscoveryField>();
     const acceptedRecommendationIds = new Set<RecommendationId>(
-        discoveryState?.acceptedRecommendationIds ?? [],
+        requestedService === 'Website development'
+            ? discoveryState?.acceptedRecommendationIds ?? []
+            : [],
     );
     let requestsAdvice = false;
     let lastAssessment: AnswerAssessment | null = null;
@@ -522,6 +584,9 @@ export function analyzeConversation(
         userTurn += 1;
         lastAssessment = assessment;
         if (field === 'features' && isGroupRecommendationAcceptance(answer)) {
+            if (requestedService !== 'Website development') {
+                continue;
+            }
             const presentedRecommendations = recommendationIdsInText(message.content);
             const accepted = presentedRecommendations.length > 0
                 ? presentedRecommendations
@@ -635,10 +700,6 @@ export function analyzeConversation(
         lastAssessment = null;
     }
 
-    const requestedService = resolveEnquiryService(
-        retainedMessages,
-        discoveryState?.requestedService,
-    );
     flow.forEach((question, index) => {
         const field = identifyDiscoveryField(question);
         const rememberedAnswer = field === 'features' && acceptedRecommendationIds.size > 0
@@ -668,28 +729,83 @@ export function updateDiscoveryState(
         messages.slice(-24),
         previousState.requestedService,
     );
+    const serviceChanged = previousState.requestedService !== null &&
+        previousState.requestedService !== service;
+    const baseState = serviceChanged
+        ? {
+            ...previousState,
+            offeredRecommendationIds: [],
+            recommendedRecommendationIds: [],
+            acceptedRecommendationIds: [],
+        }
+        : previousState;
     const intelligence = analyzeConversation(
         messages,
         discoveryFlows[service],
-        previousState,
+        baseState,
     );
-    const boundedFacts = Object.fromEntries(
-        Object.entries(intelligence.facts)
-            .filter((entry): entry is [DiscoveryField, string] =>
-                typeof entry[1] === 'string' && entry[1].length <= 240),
-    );
-    return validateDiscoveryState({
+    const facts: Partial<Record<DiscoveryField, string>> = {};
+    const omittedFields = new Set(previousState.omittedFields);
+    for (const field of discoveryFactPriority) {
+        const value = intelligence.facts[field];
+        if (!value) {
+            continue;
+        }
+        omittedFields.delete(field);
+        const candidateFacts = { ...facts, [field]: value };
+        const candidate = {
+            requestedService: intelligence.requestedService,
+            facts: candidateFacts,
+            offeredRecommendationIds: baseState.offeredRecommendationIds,
+            recommendedRecommendationIds: baseState.recommendedRecommendationIds,
+            acceptedRecommendationIds: intelligence.acceptedRecommendationIds,
+            omittedFields: [...omittedFields],
+        };
+        if (value.length <= 240 &&
+            Buffer.byteLength(JSON.stringify(candidate), 'utf8') <= 1000) {
+            facts[field] = value;
+        } else {
+            omittedFields.add(field);
+        }
+    }
+    return fitDiscoveryState({
         requestedService: intelligence.requestedService,
-        facts: boundedFacts,
-        offeredRecommendationIds: previousState.offeredRecommendationIds,
-        recommendedRecommendationIds: previousState.recommendedRecommendationIds,
+        facts,
+        offeredRecommendationIds: baseState.offeredRecommendationIds,
+        recommendedRecommendationIds: baseState.recommendedRecommendationIds,
         acceptedRecommendationIds: intelligence.acceptedRecommendationIds,
+        omittedFields: [...omittedFields],
     });
 }
 
 export function selectDiscoveryQuestion(questions: string[], answers: string[]): string | undefined {
     const index = questions.findIndex((_question, questionIndex) => !answers[questionIndex]);
     return index >= 0 ? questions[index] : undefined;
+}
+
+export function confirmationQuestionForField(field: DiscoveryField): string {
+    return Object.values(discoveryFlows)
+        .flat()
+        .find(question => identifyDiscoveryField(question) === field)
+        ?? `Confirm the business detail for ${field}.`;
+}
+
+export function isDiscoveryFieldRelevantToService(
+    field: DiscoveryField,
+    service: EnquiryService,
+): boolean {
+    if (['industry', 'businessName', 'objective', 'other'].includes(field)) {
+        return true;
+    }
+    const relevantFields: Record<EnquiryService, DiscoveryField[]> = {
+        'Website development': ['websiteStatus', 'salesModel', 'features', 'timeline', 'assets', 'domain', 'challenge'],
+        'Managed IT support': ['businessSize', 'infrastructure', 'challenge', 'supportPreference'],
+        Cybersecurity: ['securityConcern', 'protections', 'securityPractices', 'backup', 'criticalData'],
+        'Backup and recovery': ['backup', 'criticalData', 'backupFrequency', 'previousDataLoss', 'recoveryRequirements', 'challenge'],
+        'Technology consulting': ['processImprovement', 'technologyRequirements', 'integration', 'timeline', 'challenge'],
+        'General enquiry': ['challenge'],
+    };
+    return relevantFields[service].includes(field);
 }
 
 function recommendationsFor(industry: string, objective: string): string[] {
@@ -886,7 +1002,8 @@ export function isValidWebsitePackageRecommendation(
 export function getPreliminaryWebsitePackage(
     intelligence: ConversationIntelligence,
 ): { packageName: 'Standard Business Site — R2,500'; reason: string; outstandingQuestions: string[] } | undefined {
-    if (intelligence.requestedService !== 'Website development') {
+    if (intelligence.requestedService !== 'Website development' ||
+        !intelligence.facts.objective) {
         return undefined;
     }
     const salesModel = intelligence.facts.salesModel ?? '';
@@ -894,8 +1011,10 @@ export function getPreliminaryWebsitePackage(
         intelligence.facts.features ?? '',
         ...recommendationLabelsFor(intelligence.acceptedRecommendationIds),
     ].join(' ');
+    const scope = `${intelligence.facts.objective} ${salesModel} ${features}`;
+    const negatedDirectSales = /\b(?:no|not|without|don't need|do not need|not looking for)\b.{0,40}\b(?:direct online (?:purchas(?:e|ing)|orders?)|online checkout|e[- ]?commerce|online store|online shop)\b|\b(?:direct online (?:purchas(?:e|ing)|orders?)|online checkout|e[- ]?commerce|online store|online shop)\b.{0,40}\b(?:not required|not needed|not wanted)\b/i.test(scope);
     if (!/\b(?:catalog(?:ue)?|quote requests?|quotation requests?)\b/i.test(`${salesModel} ${features}`) ||
-        hasDirectSalesModel(`${salesModel} ${features}`)) {
+        hasDirectSalesModel(scope) && !negatedDirectSales) {
         return undefined;
     }
     return {

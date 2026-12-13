@@ -20,11 +20,13 @@ import {
 import {
     analyzeConversation,
     classifyLeadReadiness,
+    confirmationQuestionForField,
     createDeterministicIntelligenceReply,
     discoveryFlows,
     enquiryServices,
     formatIntelligenceContext,
     getPreliminaryWebsitePackage,
+    isDiscoveryFieldRelevantToService,
     isAdviceRequest,
     isValidWebsitePackageRecommendation,
     recommendationLabelsFor,
@@ -32,6 +34,7 @@ import {
     updateDiscoveryState,
     type ConversationMessage,
     type ConversationDiscoveryState,
+    type DiscoveryField,
 } from './chat-intelligence.ts';
 
 interface VercelRequest extends IncomingMessage {
@@ -186,6 +189,11 @@ function createValidatedLeadBrief(
     );
     if (messages.length > 0) {
         validatedDetails.requestedService = intelligence.requestedService ?? service;
+        if (validatedDetails.requestedService !== 'Website development') {
+            delete validatedDetails.recommendedPackage;
+            delete validatedDetails.recommendedPackageReason;
+            delete validatedDetails.recommendedFeatures;
+        }
         if (intelligence.facts.industry) {
             validatedDetails.businessType = intelligence.facts.industry;
         } else {
@@ -229,12 +237,20 @@ function createValidatedLeadBrief(
         };
         const rememberedRequirements = Object.entries(factRequirements)
             .flatMap(([field, label]) => {
+                if (!isDiscoveryFieldRelevantToService(
+                    field as DiscoveryField,
+                    validatedDetails.requestedService,
+                )) {
+                    return [];
+                }
                 const value = intelligence.facts[field as keyof typeof intelligence.facts];
                 return value ? [`${label.split(':')[0]}: ${value}`] : [];
             });
         rememberedRequirements.push(
-            ...recommendationLabelsFor(discoveryState?.acceptedRecommendationIds ?? [])
-                .map(label => `Customer-confirmed feature: ${label}`),
+            ...(validatedDetails.requestedService === 'Website development'
+                ? recommendationLabelsFor(discoveryState?.acceptedRecommendationIds ?? [])
+                    .map(label => `Customer-confirmed feature: ${label}`)
+                : []),
         );
         const adviceRequests = messages
             .filter(message => message.role === 'user' && isAdviceRequest(message.content))
@@ -298,6 +314,12 @@ function createValidatedLeadBrief(
                     ...preliminaryPackage.outstandingQuestions,
                 ].slice(-8);
             }
+        }
+        if (discoveryState?.omittedFields.length) {
+            validatedDetails.outstandingQuestions = [
+                ...(validatedDetails.outstandingQuestions ?? []),
+                ...discoveryState.omittedFields.map(confirmationQuestionForField),
+            ].slice(0, 8);
         }
         if (validatedDetails.recommendedPackage &&
             (!intelligence.facts.objective ||
