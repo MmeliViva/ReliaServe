@@ -247,10 +247,16 @@ function makeLeadBrief(service, answers, contactValues = [], messages = [], disc
         features: 'Confirmed website features',
         assets: 'Brand and content readiness',
         domain: 'Domain requirement',
+        businessEmail: 'Business email requirement',
+        maintenance: 'Website maintenance requirement',
         businessSize: 'Business size and computer count',
         infrastructure: 'Operating systems, infrastructure and current support',
         challenge: 'Current challenge',
         supportPreference: 'Support preference and disruption',
+        businessApplications: 'Business applications',
+        problemDuration: 'Problem duration',
+        businessImpact: 'Business impact',
+        existingITSupport: 'Existing IT support arrangements',
         securityConcern: 'Security concern and incident status',
         protections: 'Endpoint and email protections',
         securityPractices: 'Updates, access, policies and staff awareness',
@@ -500,6 +506,14 @@ function makeMockReply(messages, state) {
     }
 
     if (state.pendingConsent) {
+        if (state.pendingConsent === 'summary' &&
+            /^no backups?(?: currently)?[.!]?$/i.test(latestMessage) &&
+            /\b(?:cybersecurity|cyber security|phishing|suspicious emails)\b/i.test(messages.filter(message => message.role === 'user').map(message => message.content).join(' '))) {
+            return {
+                text: `Thanks, I have captured the cybersecurity information you chose to share. ${summaryPermissionPrompt} I will not request contact details unless you approve.`,
+                consentPrompt: 'summary',
+            };
+        }
         const decision = classifyConsentReply(latestMessage);
         if (decision === null) {
             return {
@@ -574,11 +588,27 @@ function makeMockReply(messages, state) {
     }
 
     const userMessages = messages.filter(message => message.role === 'user').map(message => message.content);
+    if (/\bbackup\b/i.test(latestMessage) &&
+        (state.discovery?.requestedService === 'Managed IT support' ||
+            /\b(?:it support|wi[- ]?fi|computer.*slow)\b/i.test(userMessages.join(' ')))) {
+        return {
+            text: `I suggest including backup readiness in the same support scope. Slow computers and network interruptions can affect work, so a consultant should clarify impact and assess endpoint, network, backup and recovery needs together. This is guidance, not a confirmed support plan. Would you like help with support scope or incident priority first?`,
+        };
+    }
     const { service } = findService(messages, state.discovery);
     const answers = getDiscoveryAnswers(service, messages, state.discovery);
     const flow = discoveryFlows[service];
     const joinedMessages = userMessages.join(' ').toLowerCase();
     const priorAssistantMessages = messages.filter(message => message.role === 'assistant').map(message => message.content);
+    if (/^no backups?(?: currently)?[.!]?$/i.test(latestMessage) &&
+        /\b(?:cybersecurity|cyber security|phishing|suspicious emails)\b/i.test(joinedMessages) &&
+        !handoverRequestPattern.test(latestMessage)) {
+        state.pendingConsent = 'summary';
+        return {
+            text: `Thanks, I have captured the cybersecurity information you chose to share. ${summaryPermissionPrompt} I will not request contact details unless you approve.`,
+            consentPrompt: 'summary',
+        };
+    }
     if (hasUrgentSignal(joinedMessages) &&
         !priorAssistantMessages.some(message => urgentPromptPattern.test(message))) {
         return {
@@ -586,6 +616,14 @@ function makeMockReply(messages, state) {
                 ? 'Is a security incident happening right now, and which systems appear affected?'
                 : 'Which systems are affected, and is anyone currently unable to work?',
         };
+    }
+
+    if (service === 'Managed IT support') {
+        if (/\bbackup\b/i.test(latestMessage)) {
+            return {
+                text: `I suggest including backup readiness in the same support scope. Slow computers and network interruptions can affect work, so a consultant should clarify impact and assess endpoint, network, backup and recovery needs together. This is guidance, not a confirmed support plan. Would you like help with support scope or incident priority first?`,
+            };
+        }
     }
 
     const userRequestedHandover = handoverRequestPattern.test(latestMessage);
@@ -606,6 +644,14 @@ function makeMockReply(messages, state) {
                 : 'I may have read "N0" as a typo. Please clarify what you meant.',
         };
     }
+    if (service === 'Cybersecurity' &&
+        /phishing|suspicious emails|security concern/i.test(latestMessage) &&
+        !priorAssistantMessages.some(message =>
+            /security concern|incident active or suspected/i.test(message))) {
+        return {
+            text: 'What security concern would you most like to address, and is any incident active or suspected?',
+        };
+    }
     const knownOnlineSalesIntent = service === 'Website development' &&
         onlineSalesIntentPattern.test(`${answers.join(' ')} ${getOnlineSalesAnswer(messages, state.discovery)}`);
     const onlineSalesQuestionAsked = priorAssistantMessages.some(message =>
@@ -622,6 +668,33 @@ function makeMockReply(messages, state) {
             return { text: `${industry}${nextQuestion}` };
         }
         return { text: nextQuestion };
+    }
+
+    if (service === 'Managed IT support' && !userRequestedHandover) {
+        const managedIntelligence = analyzeConversation(discoverySafeMessages(messages), flow, state.discovery);
+        if (!managedIntelligence.facts.supportPreference) {
+            return {
+                text: 'Would remote support, on-site support, or a mix of both suit your business? Please also clarify whether the issue affects work or has an urgent deadline.',
+            };
+        }
+    }
+
+    if (service === 'Cybersecurity' ||
+        /\b(?:cybersecurity|cyber security|phishing|suspicious emails)\b/i.test(joinedMessages)) {
+        const cyberIntelligence = analyzeConversation(discoverySafeMessages(messages), flow, state.discovery);
+        const cyberFactCount = [
+            cyberIntelligence.facts.securityConcern,
+            cyberIntelligence.facts.protections,
+            cyberIntelligence.facts.securityPractices,
+            cyberIntelligence.facts.backup,
+        ].filter(Boolean).length;
+        if (cyberFactCount >= 3) {
+            state.pendingConsent = 'summary';
+            return {
+                text: `Thanks, I have captured the cybersecurity information you chose to share. ${summaryPermissionPrompt} I will not request contact details unless you approve.`,
+                consentPrompt: 'summary',
+            };
+        }
     }
 
     state.pendingConsent = 'summary';

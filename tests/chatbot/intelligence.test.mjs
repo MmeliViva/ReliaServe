@@ -28,6 +28,10 @@ test('advice intent recognizes natural variants but not a stated recommendation'
         'What would you recommend?',
         "I don't know what I need",
         "I don't know",
+        'Please recommand',
+        'What is the best solution for my business?',
+        'How can I improve my business?',
+        'What should I do next?',
     ]) {
         assert.equal(isAdviceRequest(phrase), true, phrase);
     }
@@ -119,6 +123,49 @@ test('deterministic replies clarify before advancing and provide tailored sugges
     ]);
     assert.match(urgentAdvice ?? '', /prioritize the reported disruption/i);
     assert.match(urgentAdvice ?? '', /which systems are affected/i);
+});
+
+test('managed IT and cybersecurity opening facts are extracted into separate fields', () => {
+    const managed = analyzeConversation([
+        { role: 'assistant', content: 'Welcome to ReliaServe!' },
+        {
+            role: 'user',
+            content: 'We run a small accounting firm with 15 office computers. Some computers are very slow, and our Wi-Fi keeps disconnecting. We need professional IT support.',
+        },
+        { role: 'assistant', content: 'Which operating systems do you use?' },
+        { role: 'user', content: 'All 15 computers run Windows 11' },
+        { role: 'user', content: 'We use Microsoft 365 and accounting software' },
+        { role: 'user', content: 'The problems started about two weeks ago' },
+        { role: 'user', content: 'Employees are struggling to complete their work on time' },
+        { role: 'user', content: 'We do not have a dedicated IT technician' },
+        { role: 'user', content: 'We do not have a formal backup solution' },
+    ]);
+    assert.match(managed.facts.industry ?? '', /accounting/i);
+    assert.match(managed.facts.businessSize ?? '', /15/);
+    assert.equal(managed.facts.infrastructure, 'Windows 11');
+    assert.match(managed.facts.businessApplications ?? '', /Microsoft 365.*accounting software/i);
+    assert.match(managed.facts.problemDuration ?? '', /2 weeks|two weeks/i);
+    assert.match(managed.facts.businessImpact ?? '', /complete.*work.*time/i);
+    assert.match(managed.facts.existingITSupport ?? '', /No dedicated IT technician/i);
+    assert.match(managed.facts.backup ?? '', /No formal backup solution/i);
+});
+
+test('cybersecurity advice and paper records do not overwrite unrelated facts', () => {
+    const analysis = analyzeConversation([
+        { role: 'assistant', content: 'What industry is the business in?' },
+        {
+            role: 'user',
+            content: 'We run a logistics company with 25 employees. Suspicious emails concern us and we need cybersecurity assistance.',
+        },
+        { role: 'assistant', content: 'Which protections are in place?' },
+        { role: 'user', content: 'Please recommand for a well secured company. I have basic security to all my devices' },
+        { role: 'user', content: 'Traditionally on papers' },
+    ]);
+    assert.equal(isAdviceRequest('Please recommand for a well secured company'), true);
+    assert.match(analysis.facts.industry ?? '', /logistics/i);
+    assert.match(analysis.facts.protections ?? '', /basic security/i);
+    assert.match(analysis.facts.backup ?? '', /digital backup status is unconfirmed/i);
+    assert.equal(analysis.requestsAdvice, true);
 });
 
 test('recommendations and package validation stay industry-aware and within published scope', () => {

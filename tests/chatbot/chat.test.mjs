@@ -519,6 +519,32 @@ test('service selection and customer corrections update retained discovery facts
     assert.equal(brief.payload.leadBrief.details.recommendedPackage, undefined);
 });
 
+test('managed IT opening and follow-up facts are retained without premature handover', async () => {
+    const conversation = createConversation();
+    await conversation.send(
+        'We run a small accounting firm with 15 office computers. Some computers are very slow, and our Wi-Fi keeps disconnecting. We need professional IT support.',
+    );
+    await conversation.send('All 15 computers run Windows 11');
+    await conversation.send('We use Microsoft 365 and accounting software');
+    await conversation.send('The problems started about two weeks ago');
+    await conversation.send('Employees are struggling to complete their work on time');
+    await conversation.send('We do not have a dedicated IT technician');
+    const backup = await conversation.send('We do not have a formal backup solution');
+    assert.doesNotMatch(backup.payload.text, /Would you like me to prepare this enquiry summary/);
+    assert.match(backup.payload.text, /support|recommend|backup|which/i);
+});
+
+test('cybersecurity mixed advice and paper-record replies receive guidance without false backup certainty', async () => {
+    const conversation = createConversation();
+    await conversation.send('Cybersecurity');
+    await conversation.send('We run a logistics company with 25 employees. Our staff regularly receive suspicious emails, and we are concerned about the security of our business information.');
+    const advice = await conversation.send('Please recommand for a well secured company. I have basic security to all my devices');
+    assert.match(advice.payload.text, /endpoint protection|email security|staff awareness/i);
+    assert.doesNotMatch(advice.payload.text, /confirmed requirements|repeated question/i);
+    const paper = await conversation.send('Traditionally on papers');
+    assert.doesNotMatch(paper.payload.text, /digital records are backed up|confirmed backup/i);
+});
+
 test('managed IT, cybersecurity, backup and consulting discovery cover service-specific details', async () => {
     const scenarios = [
         {

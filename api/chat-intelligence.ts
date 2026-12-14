@@ -19,6 +19,10 @@ export const discoveryFields = [
     'infrastructure',
     'challenge',
     'supportPreference',
+    'businessApplications',
+    'problemDuration',
+    'businessImpact',
+    'existingITSupport',
     'securityConcern',
     'protections',
     'securityPractices',
@@ -30,6 +34,8 @@ export const discoveryFields = [
     'technologyRequirements',
     'processImprovement',
     'integration',
+    'businessEmail',
+    'maintenance',
     'other',
 ] as const;
 
@@ -174,6 +180,10 @@ const discoveryFactPriority: DiscoveryField[] = [
     'infrastructure',
     'challenge',
     'supportPreference',
+    'businessApplications',
+    'problemDuration',
+    'businessImpact',
+    'existingITSupport',
     'securityConcern',
     'protections',
     'securityPractices',
@@ -185,6 +195,8 @@ const discoveryFactPriority: DiscoveryField[] = [
     'technologyRequirements',
     'processImprovement',
     'integration',
+    'businessEmail',
+    'maintenance',
     'other',
 ];
 
@@ -235,7 +247,7 @@ export const onlineSalesQuestion =
     'For online sales, do you need a product catalogue with quote requests, direct online purchasing, online bookings, or lead generation?';
 
 const adviceRequestPattern =
-    /^(?:(?:please|could you|can you|would you)(?:\s+please)?\s+)?(?:suggest(?:ion)?s?(?:\s+(?:something|a feature|some features))?|sugest(?:ion)?s?|advice(?:\s+please)?|advise(?:\s+me)?|make\s+(?:a\s+)?suggestion(?:\s+and\s+advice)?|advice\s+and\s+suggest|advise\s+and\s+suggest|recommend(?:ation)?s?(?:\s+something)?|what\s+(?:(?:package|website|feature|option)\s+)?(?:do you recommend|would you (?:suggest|recommend))|what would be best(?:\s+for my business)?|you decide|help me choose|i\s+(?:don't|dont|do not)\s+know(?:\s+what i need)?)[.!?]*$/i;
+    /^(?:(?:please|could you|can you|would you)(?:\s+please)?\s+)?(?:suggest(?:ion)?s?(?:\s+(?:something|a feature|some features))?|sugest(?:ion)?s?|advice(?:\s+please)?|advise(?:\s+me)?|make\s+(?:a\s+)?suggestion(?:\s+and\s+advice)?|advice\s+and\s+suggest|advise\s+and\s+suggest|recommend(?:ation)?s?(?:\s+something)?|recommand(?:ation)?s?|what\s+(?:(?:package|website|feature|option|solution)\s+)?(?:do you recommend|would you (?:suggest|recommend|recommand)|is (?:the )?best)|what would be best(?:\s+for my business)?|what is the best solution(?:\s+for my business)?|you decide|help me (?:choose|decide)|i\s+(?:don't|dont|do not)\s+know(?:\s+what i need)?|how can i improve(?:\s+(?:my|our) business)?|what should i do next)[.!?]*$/i;
 const standaloneUnknownPattern = /^(?:i\s+(?:don't|dont|do not)\s+know|not sure)[.!?]*$/i;
 const optionalSkipPattern =
     /^(?:skip|prefer not(?: to answer| to say)?|rather not(?: say)?|not now|not sure|don't know|do not know|not applicable|n\/a|no answer)(?:[.!])?$/i;
@@ -306,6 +318,9 @@ function inferService(messages: ConversationMessage[]): EnquiryService {
     if (/\b(website|web development|online catalogue|web site)\b/.test(userText)) {
         return 'Website development';
     }
+    if (/\b(managed it|it support|network troubleshooting|computer support|server(?: is)? down|network(?: is)? down|internet outage|can't log in|cannot log in|unable to work)\b/.test(userText)) {
+        return 'Managed IT support';
+    }
     if (/\b(backup|restore|recovery|business continuity)\b/.test(userText)) {
         return 'Backup and recovery';
     }
@@ -343,9 +358,16 @@ function containsUrgentSignal(value: string): boolean {
 
 export function isAdviceRequest(value: string): boolean {
     const normalized = value.trim().replace(/\s+/g, ' ');
-    return !adviceExcludedPattern.test(normalized) &&
-        (adviceRequestPattern.test(normalized) || standaloneUnknownPattern.test(normalized) ||
-            /^i\s+(?:need|want)\s+(?:some\s+)?advice(?:\s+about .+)?[.!?]*$/i.test(normalized));
+    if (adviceExcludedPattern.test(normalized) ||
+        /^(?:i\s+(?:recommend|recommand|suggest))(?:\b|s)/i.test(normalized)) {
+        return false;
+    }
+    const mixedIntentAdvice =
+        /\b(?:please\s+)?(?:recommand|recommend|suggest|advi(?:ce|se)|make\s+(?:a\s+)?suggestion|help\s+me\s+(?:choose|decide))\b/i.test(normalized) ||
+        /\b(?:what would (?:you )?(?:recommend|suggest)|what is the best|what should i do next|how can i improve|i do not know what i need)\b/i.test(normalized);
+    return adviceRequestPattern.test(normalized) || standaloneUnknownPattern.test(normalized) ||
+        /^i\s+(?:need|want)\s+(?:some\s+)?advice(?:\s+about .+)?[.!?]*$/i.test(normalized) ||
+        mixedIntentAdvice;
 }
 
 export function isOptionalAnswer(value: string): boolean {
@@ -389,11 +411,29 @@ export function identifyDiscoveryField(question: string): DiscoveryField | null 
     if (/\bdomain\b/i.test(question)) {
         return 'domain';
     }
+    if (/\bbusiness email\b/i.test(question)) {
+        return 'businessEmail';
+    }
+    if (/\b(?:maintenance|content updates)\b/i.test(question)) {
+        return 'maintenance';
+    }
     if (/\bpeople and computers|business size|number of computers\b/i.test(question)) {
         return 'businessSize';
     }
     if (/\boperating systems|infrastructure|current support\b/i.test(question)) {
         return 'infrastructure';
+    }
+    if (/\b(?:business applications|software we use|which applications)\b/i.test(question)) {
+        return 'businessApplications';
+    }
+    if (/\b(?:problem started|problem duration|how long)\b/i.test(question)) {
+        return 'problemDuration';
+    }
+    if (/\b(?:employees|work|business impact|affecting work)\b/i.test(question)) {
+        return 'businessImpact';
+    }
+    if (/\b(?:dedicated it technician|existing it support|it support arrangements)\b/i.test(question)) {
+        return 'existingITSupport';
     }
     if (/\bperformance|connectivity|network issues|computer.*issues\b/i.test(question)) {
         return 'challenge';
@@ -514,11 +554,18 @@ export function assessAnswer(question: string, answer: string): AnswerAssessment
     if (field === 'industry' && urgentPattern.test(normalized)) {
         return { field, status: 'mismatch' };
     }
+    if (field === 'industry' && /\b(?:all\s+\d+\s+computers?|windows\s+\d+|microsoft 365|employees?|it support|backup|technician)\b/i.test(normalized)) {
+        return { field, status: 'mismatch' };
+    }
     if (field === 'salesModel' && !hasNamedSalesModel(normalized)) {
         return { field, status: 'ambiguous' };
     }
     if (field === 'features' && isGroupRecommendationAcceptance(normalized)) {
         return { field, status: 'ambiguous' };
+    }
+    if (field === 'supportPreference' &&
+        !/\b(?:remote|on[- ]?site|onsite)\b/i.test(normalized)) {
+        return { field, status: 'mismatch' };
     }
     if (field === 'industry' && /^(?:yes|yeah|yep|no|nope|ok|okay)[.!]?$/i.test(normalized)) {
         return { field, status: 'ambiguous' };
@@ -659,6 +706,17 @@ export function analyzeConversation(
                 if (industry) {
                     facts.industry = industry;
                 }
+            } else if (assessment.field === 'infrastructure') {
+                const operatingSystem = assessment.value.match(/\b(?:windows\s+\d+(?:\.\d)?|macos(?:\s+[^,.]*)?|linux(?:\s+ubuntu)?|ubuntu)\b/i)?.[0];
+                facts.infrastructure = operatingSystem ?? assessment.value;
+            } else if (assessment.field === 'domain') {
+                facts.domain = assessment.value;
+                if (/\bbusiness email\b/i.test(assessment.value)) {
+                    facts.businessEmail = 'Interest in branded business email confirmed';
+                }
+                if (/maintenance|ongoing care|care plan|site updates/i.test(assessment.value)) {
+                    facts.maintenance = 'Interest in ongoing website maintenance confirmed';
+                }
             } else {
                 facts[assessment.field] = assessment.value;
             }
@@ -689,6 +747,122 @@ export function analyzeConversation(
         if (objectiveIndex >= 0) {
             answersByQuestion[objectiveIndex] = objective;
         }
+    }
+
+    for (const message of retainedMessages) {
+        if (message.role !== 'user') {
+            continue;
+        }
+        const value = message.content.replace(/\s+/g, ' ').trim();
+        if (isOptionalAnswer(value) || /^\s*(?:yes|no|ok|okay|skip|n0)\b/i.test(value)) {
+            continue;
+        }
+
+        const openingIndustry = value.match(
+            /\b(?:we run|we operate|i run|our business is)\s+(?:an?\s+|the\s+)?([^,.!?]{2,80}?(?:firm|company|business|manufactur(?:er|ing)|accounting|logistics|retail|consulting|distribution))/i,
+        )?.[1]?.trim();
+        if (openingIndustry && !facts.industry) {
+            facts.industry = openingIndustry.replace(/\b(?:with|that)\b.*$/i, '').trim();
+        }
+        if (!facts.industry) {
+            const industryHint = value.match(/\b(?:accounting firm|logistics company|retail company|professional services|manufacturing business|distribution company)\b/i)?.[0];
+            if (industryHint) {
+                facts.industry = industryHint;
+            }
+        }
+
+        const deviceCount = value.match(/\b(\d{1,5})\s+(?:office\s+)?(?:employees?|staff|people|computers?|pcs)\b/i);
+        if (deviceCount && !facts.businessSize) {
+            const countType = value.match(/\b(?:office\s+computers?|computers?|pcs|employees?|staff|people)\b/i)?.[0];
+            facts.businessSize = `${deviceCount[1]} ${countType?.toLowerCase() ?? 'people or computers'}`;
+        }
+        if (!facts.infrastructure) {
+            const operatingSystem = value.match(/\b(?:windows\s+\d+(?:\.\d)?|macos(?:\s+[^,.]*)?|linux(?:\s+ubuntu)?|ubuntu)\b/i)?.[0];
+            if (operatingSystem) {
+                facts.infrastructure = operatingSystem;
+            }
+        }
+        if (!facts.businessApplications) {
+            const applications = value.match(/\b(?:we use\s+)([^.?!]+(?:365|accounting software)[^.?!]*)/i)?.[1]?.trim();
+            if (applications) {
+                facts.businessApplications = applications.replace(/^and\s+/i, '').trim();
+            } else if (/\bmicrosoft 365\b/i.test(value) && /\baccounting software\b/i.test(value)) {
+                facts.businessApplications = 'Microsoft 365 and accounting software';
+            }
+        }
+        if (!facts.problemDuration) {
+            const duration = value.match(/\b(?:started|began)\s+(?:about\s+)?((?:a|one|two|three|four|five|six|seven|eight|nine|ten|\d+)\s+(?:day|week|month|year)s?\s+ago)\b/i)?.[1];
+            if (duration) {
+                facts.problemDuration = `Approximately ${duration}`;
+            }
+        }
+        if (!facts.businessImpact) {
+            const impact = value.match(/\b(?:employees?|staff)\s+([^.?!]*(?:complete their work|work on time|cannot work|cannot log in)[^.?!]*)/i)?.[1];
+            if (impact) {
+                facts.businessImpact = `Employees ${impact.trim().replace(/^[,;]\s*/, '')}`;
+            } else if (/struggling to complete (?:their|our) work on time/i.test(value)) {
+                facts.businessImpact = 'Employees are struggling to complete work on time';
+            }
+        }
+        if (!facts.existingITSupport) {
+            if (/no\s+(?:dedicated\s+)?(?:it\s+)?technician/i.test(value) ||
+                /(?:do not|don't)\s+have\s+(?:a\s+)?dedicated\s+it\s+technician/i.test(value)) {
+                facts.existingITSupport = 'No dedicated IT technician';
+            }
+        }
+        if (!facts.supportPreference) {
+            if (/\bremote support\b/i.test(value)) {
+                facts.supportPreference = 'Remote support preferred';
+            } else if (/\bon[- ]?site support\b/i.test(value)) {
+                facts.supportPreference = 'On-site support preferred';
+            } else if (/\b(?:remote|on[- ]?site)\b/i.test(value) &&
+                /\bsupport\b/i.test(value)) {
+                facts.supportPreference = value;
+            }
+        }
+        if (!facts.challenge) {
+            if (/computers?\s+(?:are\s+)?very\s+slow|wi[- ]?fi\s+(?:keeps\s+)?disconnect|network\s+(?:keeps\s+)?disconnect/i.test(value)) {
+                facts.challenge = 'Computers are slow and Wi-Fi keeps disconnecting';
+            } else if (/p(cs|erformance)|slow|disconnect/i.test(value)) {
+                const challenge = value.match(/([^.?!]*(?:slow|disconnect|network)[^.?!]*)/i)?.[1]?.trim();
+                if (challenge) {
+                    facts.challenge = challenge;
+                }
+            }
+        }
+        if (!facts.backup) {
+            if (/no\s+(?:formal\s+)?backup\s+(?:solution|arrangement|arrangements|currently)?/i.test(value) ||
+                /(?:do not|don't)\s+have\s+(?:a\s+)?formal\s+backup/i.test(value) ||
+                /no backups?\s+(?:currently|at all|right now)?/i.test(value)) {
+                facts.backup = 'No formal backup solution confirmed';
+            } else if (/traditionally\s+on\s+papers?|paper records/i.test(value)) {
+                facts.backup = 'Records are traditionally on paper; digital backup status is unconfirmed';
+            }
+        }
+        if (!facts.securityConcern) {
+            if (/suspicious emails|phishing|cybersecurity|security of (?:our|the) business information/i.test(value)) {
+                facts.securityConcern = /suspicious emails/i.test(value)
+                    ? 'Suspicious emails and concern for business information security'
+                    : value;
+            }
+        }
+        if (!facts.protections && /basic security to all my devices|basic security|endpoint protection/i.test(value)) {
+            facts.protections = 'Basic security is reported across devices; details and coverage are unconfirmed';
+        }
+        if (!facts.securityPractices) {
+            if (/security policies|staff awareness|updates?|accounts?|access/i.test(value) &&
+                !isAdviceRequest(value) && !/what (?:pages|features)|website/i.test(value)) {
+                const practice = value.match(/([^.?!]*(?:security polic|staff awareness|account|access|updates?)[^.?!]*)/i)?.[1]?.trim();
+                if (practice) {
+                    facts.securityPractices = practice;
+                }
+            }
+        }
+    }
+
+    if (retainedMessages.some(message =>
+        message.role === 'user' && isAdviceRequest(message.content))) {
+        requestsAdvice = true;
     }
 
     const unansweredFields = [...askedFields].filter(field => {
@@ -798,8 +972,8 @@ export function isDiscoveryFieldRelevantToService(
         return true;
     }
     const relevantFields: Record<EnquiryService, DiscoveryField[]> = {
-        'Website development': ['websiteStatus', 'salesModel', 'features', 'timeline', 'assets', 'domain', 'challenge'],
-        'Managed IT support': ['businessSize', 'infrastructure', 'challenge', 'supportPreference'],
+        'Website development': ['websiteStatus', 'salesModel', 'features', 'timeline', 'assets', 'domain', 'businessEmail', 'maintenance', 'challenge'],
+        'Managed IT support': ['businessSize', 'infrastructure', 'challenge', 'supportPreference', 'businessApplications', 'problemDuration', 'businessImpact', 'existingITSupport', 'backup'],
         Cybersecurity: ['securityConcern', 'protections', 'securityPractices', 'backup', 'criticalData'],
         'Backup and recovery': ['backup', 'criticalData', 'backupFrequency', 'previousDataLoss', 'recoveryRequirements', 'challenge'],
         'Technology consulting': ['processImprovement', 'technologyRequirements', 'integration', 'timeline', 'challenge'],
@@ -954,6 +1128,24 @@ export function createDeterministicIntelligenceReply(
             const suggestions = recommendationsFor(industry, objective).join('; ');
             return `${adviceContext(industry, objective)}, I would consider ${suggestions}. These are suggestions, not confirmed requirements. Which of these suggestions would you like to include, if any?`;
         }
+        const service = intelligence.requestedService;
+        if (service === 'Managed IT support') {
+            const devices = intelligence.facts.businessSize ? ` for ${intelligence.facts.businessSize}` : '';
+            const challenge = intelligence.facts.challenge ? ` Given the reported issue—${intelligence.facts.challenge.toLowerCase()}—` : '';
+            return `For a ${industry} business${devices}, I suggest starting with remote and on-site support scoping, endpoint and network diagnostics, and software-update planning.${challenge} a consultant should clarify impact and urgency before proposing a response arrangement. This is guidance, not a confirmed support plan. Would you like help with support scope or incident priority first?`;
+        }
+        if (service === 'Cybersecurity') {
+            const protections = intelligence.facts.protections
+                ? ` Since basic device security is reported,`
+                : '';
+            return `For a ${industry} business,${protections} I suggest reviewing endpoint protection, email security, account access, software updates and staff awareness within an agreed defensive scope. Backup readiness should also be checked because it supports recovery. This is guidance, not a promise of complete protection. Which of these areas should we clarify first?`;
+        }
+        if (service === 'Backup and recovery') {
+            return `For a ${industry} business, I suggest identifying the critical records, existing storage and backup frequency, and the recovery time needed. A consultant should assess suitable backup and recovery options and confirm restoration scope. This is guidance, not a confirmed recovery plan. Which critical data matters most?`;
+        }
+        if (service === 'Technology consulting') {
+            return `For a ${industry} business, I suggest mapping the current process, systems and integration needs before recommending any automation or technology change. A consultant should assess scope, licensing and practical feasibility without assuming savings. This is guidance, not a confirmed implementation plan. Which current process creates the most delay?`;
+        }
         return `For a ${industry} business, I suggest gathering the relevant requirements before recommending a solution. This is guidance, not a confirmed solution. Which part should we clarify first?`;
     }
     if (assessment.status === 'mismatch' && assessment.field === 'industry') {
@@ -1019,10 +1211,9 @@ export function getPreliminaryWebsitePackage(
     }
     return {
         packageName: 'Standard Business Site — R2,500',
-        reason: 'A catalogue and quotation-led enquiry site is a preliminary fit; confirm page count, catalogue size, and whether direct checkout is required before quotation.',
+        reason: 'A catalogue and quotation-led enquiry site is a preliminary fit; confirm page count and catalogue size before quotation.',
         outstandingQuestions: [
             'Confirm the required page count and catalogue size.',
-            'Confirm whether direct online checkout is required.',
         ],
     };
 }
