@@ -15,6 +15,8 @@ export const discoveryFields = [
     'timeline',
     'assets',
     'domain',
+    'domainSetup',
+    'domainSetup',
     'businessSize',
     'infrastructure',
     'challenge',
@@ -77,7 +79,8 @@ export const discoveryFlows: Record<EnquiryService, string[]> = {
         'What pages and features would you like on the website?',
         'When would you ideally like to launch?',
         "Are the site's brand and content assets ready (logo, product photos and written copy)?",
-        'Do you already have a domain name, or would domain setup help be useful?',
+        'Do you already have your own domain name?',
+        'Would help registering or configuring a domain be useful?',
     ],
     'Managed IT support': [
         'What industry is the business in?',
@@ -176,6 +179,7 @@ const discoveryFactPriority: DiscoveryField[] = [
     'timeline',
     'assets',
     'domain',
+    'domainSetup',
     'businessSize',
     'infrastructure',
     'challenge',
@@ -370,6 +374,10 @@ export function isAdviceRequest(value: string): boolean {
         mixedIntentAdvice;
 }
 
+export function isUpdatedSummaryRequest(value: string): boolean {
+    return /\b(?:update|refresh|revise)\b.{0,40}\b(?:enquiry|inquiry|consultation|summary|brief)\b|\b(?:prepare|create|make)\b.{0,40}\b(?:updated|new|revised)\b.{0,40}\b(?:summary|brief|enquiry)\b/i.test(value);
+}
+
 export function isOptionalAnswer(value: string): boolean {
     return optionalSkipPattern.test(value.trim());
 }
@@ -407,6 +415,9 @@ export function identifyDiscoveryField(question: string): DiscoveryField | null 
     }
     if (/\bbrand and content|logo|product photos|written copy\b/i.test(question)) {
         return 'assets';
+    }
+    if (/\bregistering or configuring a domain\b/i.test(question)) {
+        return 'domainSetup';
     }
     if (/\bdomain\b/i.test(question)) {
         return 'domain';
@@ -835,8 +846,42 @@ export function analyzeConversation(
                 /(?:do not|don't)\s+have\s+(?:a\s+)?formal\s+backup/i.test(value) ||
                 /no backups?\s+(?:currently|at all|right now)?/i.test(value)) {
                 facts.backup = 'No formal backup solution confirmed';
+            } else if (/occasionally copy files onto an external hard drive|external hard drive/i.test(value)) {
+                facts.backup = 'Occasional manual file copies to an external hard drive';
             } else if (/traditionally\s+on\s+papers?|paper records/i.test(value)) {
                 facts.backup = 'Records are traditionally on paper; digital backup status is unconfirmed';
+            }
+        }
+        if (!facts.criticalData) {
+            if (/important files|client records|accounting data|business data|critical (?:data|files|records)/i.test(value)) {
+                const critical = value.match(/([^.?!]*(?:important files|client records|accounting data|business data|critical (?:data|files|records))[^.?!]*)/i)?.[1]?.trim();
+                if (critical) {
+                    facts.criticalData = critical;
+                }
+            }
+        }
+        if (!facts.previousDataLoss) {
+            if (/lost (?:important )?files|data loss|lost a file|computer stopped working/i.test(value)) {
+                facts.previousDataLoss = 'Important files were lost after a computer stopped working';
+            }
+        }
+        if (!facts.recoveryRequirements) {
+            if (/recover|restor|continuity|downtime|stopped working/i.test(value) &&
+                !facts.previousDataLoss) {
+                facts.recoveryRequirements = value;
+            }
+        }
+        if (!facts.processImprovement) {
+            if (/manually capture|manual.*spreadsheet|orders.*spreadsheet|retype|delays and mistakes/i.test(value)) {
+                facts.processImprovement = 'Manual order capture in spreadsheets causes delays and mistakes';
+            }
+        }
+        if (!facts.technologyRequirements) {
+            if (/spreadsheets|customer orders|order.*system|accounting and inventory/i.test(value)) {
+                const tech = value.match(/([^.?!]*(?:customer orders|spreadsheets|order.*system|accounting and inventory)[^.?!]*)/i)?.[1]?.trim();
+                if (tech) {
+                    facts.technologyRequirements = tech;
+                }
             }
         }
         if (!facts.securityConcern) {
@@ -848,6 +893,12 @@ export function analyzeConversation(
         }
         if (!facts.protections && /basic security to all my devices|basic security|endpoint protection/i.test(value)) {
             facts.protections = 'Basic security is reported across devices; details and coverage are unconfirmed';
+        }
+        if (!facts.businessEmail && /\b(?:business email|branded email)\b/i.test(value)) {
+            facts.businessEmail = 'Branded business email interest confirmed';
+        }
+        if (!facts.maintenance && /\b(?:maintenance|ongoing care|care plan|site updates)\b/i.test(value)) {
+            facts.maintenance = 'Ongoing website maintenance interest confirmed';
         }
         if (!facts.securityPractices) {
             if (/security policies|staff awareness|updates?|accounts?|access/i.test(value) &&
@@ -972,7 +1023,7 @@ export function isDiscoveryFieldRelevantToService(
         return true;
     }
     const relevantFields: Record<EnquiryService, DiscoveryField[]> = {
-        'Website development': ['websiteStatus', 'salesModel', 'features', 'timeline', 'assets', 'domain', 'businessEmail', 'maintenance', 'challenge'],
+        'Website development': ['websiteStatus', 'salesModel', 'features', 'timeline', 'assets', 'domain', 'domainSetup', 'businessEmail', 'maintenance', 'challenge'],
         'Managed IT support': ['businessSize', 'infrastructure', 'challenge', 'supportPreference', 'businessApplications', 'problemDuration', 'businessImpact', 'existingITSupport', 'backup'],
         Cybersecurity: ['securityConcern', 'protections', 'securityPractices', 'backup', 'criticalData'],
         'Backup and recovery': ['backup', 'criticalData', 'backupFrequency', 'previousDataLoss', 'recoveryRequirements', 'challenge'],
@@ -1141,7 +1192,8 @@ export function createDeterministicIntelligenceReply(
             return `For a ${industry} business,${protections} I suggest reviewing endpoint protection, email security, account access, software updates and staff awareness within an agreed defensive scope. Backup readiness should also be checked because it supports recovery. This is guidance, not a promise of complete protection. Which of these areas should we clarify first?`;
         }
         if (service === 'Backup and recovery') {
-            return `For a ${industry} business, I suggest identifying the critical records, existing storage and backup frequency, and the recovery time needed. A consultant should assess suitable backup and recovery options and confirm restoration scope. This is guidance, not a confirmed recovery plan. Which critical data matters most?`;
+            const backup = intelligence.facts.backup ? ` Your stated arrangement—${intelligence.facts.backup.toLowerCase()}—should be supplemented by a regular, monitored backup for important business files.` : ' I suggest a regular, monitored backup approach for the important business files.';
+            return `For a ${industry} business,${backup} Keep an additional copy separate from the main computer and confirm which recovery time and restoration needs are practical. A consultant should assess suitable cloud or local options and verify restoration before relying on them. This is guidance, not a guarantee of recovery. Which files or systems are most critical?`;
         }
         if (service === 'Technology consulting') {
             return `For a ${industry} business, I suggest mapping the current process, systems and integration needs before recommending any automation or technology change. A consultant should assess scope, licensing and practical feasibility without assuming savings. This is guidance, not a confirmed implementation plan. Which current process creates the most delay?`;

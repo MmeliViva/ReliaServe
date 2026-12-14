@@ -27,6 +27,7 @@ import {
     formatIntelligenceContext,
     getPreliminaryWebsitePackage,
     isDiscoveryFieldRelevantToService,
+    isUpdatedSummaryRequest,
     isAdviceRequest,
     isValidWebsitePackageRecommendation,
     recommendationLabelsFor,
@@ -220,6 +221,7 @@ function createValidatedLeadBrief(
             features: `Confirmed website features: ${intelligence.facts.features ?? ''}`,
             assets: `Brand and content readiness: ${intelligence.facts.assets ?? ''}`,
             domain: `Domain requirement: ${intelligence.facts.domain ?? ''}`,
+            domainSetup: `Domain setup assistance: ${intelligence.facts.domainSetup ?? ''}`,
             businessEmail: `Business email requirement: ${intelligence.facts.businessEmail ?? ''}`,
             maintenance: `Website maintenance requirement: ${intelligence.facts.maintenance ?? ''}`,
             businessSize: `Business size and computer count: ${intelligence.facts.businessSize ?? ''}`,
@@ -276,6 +278,17 @@ function createValidatedLeadBrief(
             delete validatedDetails.requirements;
         }
         validatedDetails.leadReadiness = classifyLeadReadiness(messages, intelligence);
+        validatedDetails.recommendedNextSteps = validatedDetails.requestedService === 'Website development'
+            ? 'Confirm the final page, feature and domain scope, then provide a written quotation and implementation timeline.'
+            : validatedDetails.requestedService === 'Managed IT support'
+                ? 'Confirm affected devices, support preference, backup needs and urgency, then agree a scoped response and support arrangement.'
+                : validatedDetails.requestedService === 'Cybersecurity'
+                    ? 'Confirm incident status, endpoint and email protections, access practices and backup readiness, then arrange an agreed defensive assessment.'
+                    : validatedDetails.requestedService === 'Backup and recovery'
+                        ? 'Confirm the critical data, backup storage and frequency, and acceptable recovery time, then assess an appropriately scoped backup and restoration plan.'
+                        : validatedDetails.requestedService === 'Technology consulting'
+                            ? 'Map the current process and systems, confirm integration and licensing requirements, then assess a scoped improvement with a consultant.'
+                            : 'Confirm the desired business outcome and available scope with a consultant before recommending a solution.';
         const acceptedIds = new Set(discoveryState?.acceptedRecommendationIds ?? []);
         const recommendedIds = discoveryState?.recommendedRecommendationIds ?? [];
         const unacceptedRecommendations = recommendationLabelsFor(
@@ -341,6 +354,21 @@ function createValidatedLeadBrief(
                 'Confirm the website objective and required functionality.',
             ].slice(-8);
         }
+        validatedDetails.requirements = validatedDetails.requirements
+            ? [...new Set(validatedDetails.requirements)].slice(0, 12)
+            : undefined;
+        validatedDetails.recommendedFeatures = validatedDetails.recommendedFeatures
+            ? [...new Set(validatedDetails.recommendedFeatures)].slice(0, 5)
+            : undefined;
+        validatedDetails.additionalServiceRecommendations = validatedDetails.additionalServiceRecommendations
+            ? [...new Set(validatedDetails.additionalServiceRecommendations)].slice(0, 5)
+            : undefined;
+        validatedDetails.outstandingQuestions = validatedDetails.outstandingQuestions
+            ? [...new Set(validatedDetails.outstandingQuestions)].slice(0, 8)
+            : undefined;
+        validatedDetails.assumptionsAndRecommendations = validatedDetails.assumptionsAndRecommendations
+            ? [...new Set(validatedDetails.assumptionsAndRecommendations)].slice(0, 5)
+            : undefined;
     }
     if (Boolean(validatedDetails.recommendedPackage) !== Boolean(validatedDetails.recommendedPackageReason)) {
         throw new Error('A website package recommendation must include its fit rationale.');
@@ -585,6 +613,35 @@ export default async function handler(request: VercelRequest, response: ServerRe
     const latestMessage = messages[messages.length - 1];
     if (!latestMessage || latestMessage.role !== 'user') {
         sendJson(response, 400, { error: 'Please send a valid chat message and conversation history.' });
+        return;
+    }
+
+    const updatedSummaryRequest = conversationState.leadBriefCreated &&
+        isUpdatedSummaryRequest(latestMessage.content);
+    if (updatedSummaryRequest) {
+        conversationState.summaryConsent = false;
+        conversationState.contactConsent = false;
+        conversationState.leadBriefCreated = false;
+        conversationState.pendingConsent = 'summary';
+        const acceptedUserMessage = redactPersonalContactInfo(latestMessage.content);
+        const responseText = `${summaryPermissionPrompt} I will not request contact details unless you approve. This is a new summary approval request.`;
+        const committedHistory = [
+            ...messages.slice(0, -1),
+            { role: 'user' as const, content: acceptedUserMessage },
+            { role: 'assistant' as const, content: responseText },
+        ].slice(-24);
+        const conversationToken = createConversationToken(
+            conversationState,
+            committedHistory,
+            signingSecret,
+        );
+        sendJson(response, 200, {
+            text: responseText,
+            acceptedUserMessage,
+            conversationToken,
+            consentPrompt: 'summary',
+            contactPermissionGranted: false,
+        });
         return;
     }
 

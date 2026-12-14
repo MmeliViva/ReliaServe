@@ -168,6 +168,33 @@ test('cybersecurity advice and paper records do not overwrite unrelated facts', 
     assert.equal(analysis.requestsAdvice, true);
 });
 
+test('backup and technology scenarios extract facts and provide scoped advice', () => {
+    const backup = analyzeConversation([
+        { role: 'assistant', content: 'What industry is the business in?' },
+        {
+            role: 'user',
+            content: 'We run a construction company with 12 employees and eight office computers. We recently lost important files when a computer stopped working. We occasionally copy files onto an external hard drive. What backup solution would you recommend?',
+        },
+    ]);
+    assert.match(backup.facts.industry ?? '', /construction/i);
+    assert.match(backup.facts.businessSize ?? '', /12|eight/i);
+    assert.match(backup.facts.backup ?? '', /external hard drive/i);
+    assert.match(backup.facts.previousDataLoss ?? '', /lost|computer stopped/i);
+    assert.equal(backup.requestsAdvice, true);
+
+    const technology = analyzeConversation([
+        { role: 'assistant', content: 'What industry or business area is this project for?' },
+        {
+            role: 'user',
+            content: 'We run a wholesale distribution company. Our employees manually capture customer orders into spreadsheets, which causes delays and mistakes. What technology improvements would you recommend?',
+        },
+    ]);
+    assert.match(technology.facts.industry ?? '', /wholesale distribution/i);
+    assert.match(technology.facts.processImprovement ?? '', /manual|spreadsheets|delays|mistakes/i);
+    assert.match(technology.facts.technologyRequirements ?? '', /customer orders|spreadsheets/i);
+    assert.equal(technology.requestsAdvice, true);
+});
+
 test('recommendations and package validation stay industry-aware and within published scope', () => {
     assert.ok(websiteRecommendations('Aluminium windows manufacturer', 'Get quote enquiries')
         .some(value => /previous installations/i.test(value)));

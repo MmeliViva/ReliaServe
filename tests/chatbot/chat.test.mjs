@@ -13,7 +13,8 @@ const websiteAnswers = [
     'Five pages with a product gallery and enquiry form',
     'In a month',
     'We have a logo and brand colours, product photos are ready, and written content needs work',
-    'No domain yet; we need branded business email and ongoing maintenance; budget is optional and I prefer not to share it',
+    'No domain yet',
+    'Yes, domain setup help would be useful; we also need branded business email and ongoing maintenance; budget is optional and I prefer not to share it',
 ];
 let server;
 let baseUrl;
@@ -189,7 +190,8 @@ test('website discovery covers the extended requirements, remembers answers and 
     ]) {
         assert.ok(assistantReplies.some(reply => reply.toLowerCase().includes(requestedDetail)), requestedDetail);
     }
-    assert.ok(assistantReplies.some(reply => reply.includes('Do you already have a domain name')));
+    assert.ok(assistantReplies.some(reply => reply.includes('Do you already have your own domain name')));
+    assert.ok(assistantReplies.some(reply => reply.includes('registering or configuring a domain')));
     assert.ok(assistantReplies.some(reply => reply.includes("Are the site's brand and content assets ready")));
     assert.ok(assistantReplies.every(reply =>
         !/domain.{0,60}business email.{0,60}maintenance.{0,60}budget/i.test(reply)));
@@ -496,6 +498,47 @@ test('extended discovery retains signed facts beyond the raw 24-message window',
     assert.deepEqual(brief.payload.leadBrief.details.objectives, ['Generate local quote enquiries']);
     assert.ok(brief.payload.leadBrief.details.requirements
         .every(requirement => !requirement.includes('How much are the website packages?')));
+});
+
+test('summary lifecycle continues after handover and requires renewed consent for updates', async () => {
+    const conversation = createConversation();
+    await conversation.send('Managed IT support');
+    await conversation.send('Small accounting firm with 15 computers');
+    await conversation.send('All 15 computers run Windows 11');
+    await conversation.send('The Wi-Fi disconnects and computers are slow');
+    await conversation.send('Remote support preferred');
+    await conversation.send('Please prepare a summary now.');
+    await conversation.send('Yes, please.');
+    const brief = await conversation.send('No thanks.');
+    assert.ok(brief.payload.leadBrief);
+
+    const advice = await conversation.send('What would you recommend for my business?');
+    assert.doesNotMatch(advice.payload.text, /already been prepared|use the WhatsApp button/i);
+    assert.match(advice.payload.text, /support|backup|network|endpoint/i);
+
+    const additional = await conversation.send('We do not have a formal backup solution.');
+    assert.doesNotMatch(additional.payload.text, /already been prepared|use the WhatsApp button/i);
+    assert.match(additional.payload.text, /backup|support|recovery/i);
+
+    const updated = await conversation.send('Please prepare an updated enquiry summary.');
+    assert.equal(updated.payload.consentPrompt, 'summary');
+    assert.doesNotMatch(updated.payload.text, /already been prepared/i);
+    await conversation.send('No thanks.');
+    assert.equal(updated.payload.leadBrief, undefined);
+});
+
+test('backup and technology opening scenarios receive practical scoped recommendations', async () => {
+    const backup = createConversation();
+    await backup.send('Backup and recovery');
+    const backupAdvice = await backup.send('We run a construction company with 12 employees and eight office computers. We recently lost important files when a computer stopped working. We occasionally copy files onto an external hard drive. What backup solution would you recommend?');
+    assert.match(backupAdvice.payload.text, /backup|recovery|consultant|external/i);
+    assert.doesNotMatch(backupAdvice.payload.text, /guarantee|100%|unlimited/i);
+
+    const technology = createConversation();
+    await technology.send('Technology consulting');
+    const techAdvice = await technology.send('We run a wholesale distribution company. Our employees manually capture customer orders into spreadsheets, which causes delays and mistakes. What technology improvements would you recommend?');
+    assert.match(techAdvice.payload.text, /process|integration|spreadsheets|automation|consultant/i);
+    assert.doesNotMatch(techAdvice.payload.text, /guaranteed|savings|automatically solved/i);
 });
 
 test('service selection and customer corrections update retained discovery facts', async () => {

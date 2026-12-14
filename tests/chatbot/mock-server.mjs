@@ -11,6 +11,7 @@ import {
     getPreliminaryWebsitePackage,
     confirmationQuestionForField,
     isDiscoveryFieldRelevantToService,
+    isUpdatedSummaryRequest,
     isAdviceRequest,
     isOptionalAnswer,
     normalizeTimeline,
@@ -247,6 +248,7 @@ function makeLeadBrief(service, answers, contactValues = [], messages = [], disc
         features: 'Confirmed website features',
         assets: 'Brand and content readiness',
         domain: 'Domain requirement',
+        domainSetup: 'Domain setup assistance',
         businessEmail: 'Business email requirement',
         maintenance: 'Website maintenance requirement',
         businessSize: 'Business size and computer count',
@@ -297,7 +299,17 @@ function makeLeadBrief(service, answers, contactValues = [], messages = [], disc
     const details = {
         requestedService: service,
         leadReadiness: getLeadReadiness(service, messages, discoveryState),
-        recommendedNextSteps: 'A ReliaServe consultant should confirm scope and suitable next steps.',
+        recommendedNextSteps: service === 'Website development'
+            ? 'Confirm the final page, feature and domain scope, then provide a written quotation and implementation timeline.'
+            : service === 'Managed IT support'
+                ? 'Confirm affected devices, support preference, backup needs and urgency, then agree a scoped response and support arrangement.'
+                : service === 'Cybersecurity'
+                    ? 'Confirm incident status, endpoint and email protections, access practices and backup readiness, then arrange an agreed defensive assessment.'
+                    : service === 'Backup and recovery'
+                        ? 'Confirm the critical data, backup storage and frequency, and acceptable recovery time, then assess an appropriately scoped backup and restoration plan.'
+                        : service === 'Technology consulting'
+                            ? 'Map the current process and systems, confirm integration and licensing requirements, then assess a scoped improvement with a consultant.'
+                            : 'Confirm the desired business outcome and available scope with a consultant before recommending a solution.',
     };
     if (requirements.length > 0) {
         details.requirements = requirements;
@@ -408,6 +420,14 @@ function makeLeadBrief(service, answers, contactValues = [], messages = [], disc
         ].slice(0, 8);
     }
 
+    for (const field of ['requirements', 'recommendedFeatures', 'additionalServiceRecommendations', 'outstandingQuestions', 'assumptionsAndRecommendations']) {
+        if (Array.isArray(details[field])) {
+            details[field] = [...new Set(details[field])]
+                .filter(value => typeof value === 'string' && value.trim().length > 0)
+                .slice(0, field === 'requirements' ? 12 : field === 'outstandingQuestions' ? 8 : 5);
+        }
+    }
+
     if (contactValues[0]) {
         details.clientName = contactValues[0];
     }
@@ -493,8 +513,15 @@ function makeMockReply(messages, state) {
         };
     }
 
-    if (state.leadBriefCreated) {
-        return { text: 'An enquiry summary has already been prepared in this conversation. Use the WhatsApp button to review and send it.' };
+    if (state.leadBriefCreated && isUpdatedSummaryRequest(latestMessage)) {
+        state.summaryConsent = false;
+        state.contactConsent = false;
+        state.leadBriefCreated = false;
+        state.pendingConsent = 'summary';
+        return {
+            text: `${summaryPermissionPrompt} I will not request contact details unless you approve. This is a new summary approval request.`,
+            consentPrompt: 'summary',
+        };
     }
 
     const directAnswer = getDirectAnswer(latestMessage);
@@ -554,7 +581,7 @@ function makeMockReply(messages, state) {
         return { text: 'Optional: what name would you like included?' };
     }
 
-    if (state.summaryConsent && state.contactConsent) {
+    if (state.summaryConsent && state.contactConsent && !state.leadBriefCreated) {
         const contactPromptIndex = messages.findLastIndex(message =>
             message.role === 'assistant' && message.content.includes('Optional: what name would you like included?'));
         const contactValues = (contactPromptIndex >= 0 ? messages.slice(contactPromptIndex + 1) : [])
@@ -577,7 +604,7 @@ function makeMockReply(messages, state) {
         };
     }
 
-    if (state.summaryConsent) {
+    if (state.summaryConsent && !state.leadBriefCreated) {
         const { service } = findService(messages, state.discovery);
         const answers = getDiscoveryAnswers(service, messages, state.discovery);
         state.leadBriefCreated = true;
